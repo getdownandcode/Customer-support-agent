@@ -3,6 +3,15 @@ import logging
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy.exc import (
+    DataError,
+    DisconnectionError,
+    IntegrityError,
+    InterfaceError,
+    OperationalError,
+    PendingRollbackError,
+    StatementError,
+)
 from sqlalchemy.orm import Session
 
 from app.rag import search as rag_search
@@ -17,6 +26,17 @@ MUTATING_TOOLS = frozenset({"cancel_order", "request_refund"})
 ACTION_RESULT_TOOLS = frozenset({"cancel_order", "request_refund", "create_ticket"})
 
 ReasonLiteral = Literal["missing", "wrong", "damaged", "cold", "late", "not_arrived"]
+
+FATAL_DB_ERRORS = (DisconnectionError, InterfaceError, OperationalError, PendingRollbackError)
+RECOVERABLE_DB_ERRORS = (IntegrityError, DataError, StatementError)
+TOOL_RUNTIME_ERRORS = (
+    ValueError,
+    LookupError,
+    RuntimeError,
+    OSError,
+    TimeoutError,
+    ValidationError,
+)
 
 
 class _StrictArgs(BaseModel):
@@ -88,112 +108,50 @@ TOOL_ARG_MODELS: dict[str, type[_StrictArgs]] = {
     "create_ticket": CreateTicketArgs,
 }
 
-TOOL_SCHEMAS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "search_docs",
-            "description": "Search QuickBite policy documents for relevant sections.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "minLength": 1, "maxLength": 500},
-                    "k": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+TOOL_DESCRIPTIONS: dict[str, str] = {
+    "search_docs": "Search QuickBite policy documents for relevant sections.",
+    "list_orders": "List the current customer's orders, newest first.",
+    "get_order": "Get details for one order belonging to the current customer.",
+    "cancel_order": (
+        "Propose cancelling an order. Requires explicit user confirmation "
+        "in a subsequent turn before the backend executes it."
+    ),
+    "request_refund": (
+        "Propose a refund request. Amounts and approval are decided in code. "
+        "Requires explicit user confirmation in a subsequent turn before executing."
+    ),
+    "create_ticket": "Create a support ticket for a human agent.",
+}
+
+
+def _strip_titles(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: _strip_titles(v) for k, v in node.items() if k != "title"}
+    if isinstance(node, list):
+        return [_strip_titles(item) for item in node]
+    return node
+
+
+def _build_tool_schemas() -> list[dict[str, Any]]:
+    schemas: list[dict[str, Any]] = []
+    for name, model in TOOL_ARG_MODELS.items():
+        parameters = _strip_titles(model.model_json_schema())
+        parameters.setdefault("properties", {})
+        parameters["additionalProperties"] = False
+        schemas.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": TOOL_DESCRIPTIONS[name],
+                    "parameters": parameters,
                 },
-                "required": ["query"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_orders",
-            "description": "List the current customer's orders, newest first.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_order",
-            "description": "Get details for one order belonging to the current customer.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {"type": "integer", "minimum": 1},
-                },
-                "required": ["order_id"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_order",
-            "description": (
-                "Propose cancelling an order. Requires explicit user confirmation "
-                "in a subsequent turn before the backend executes it."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {"type": "integer", "minimum": 1},
-                },
-                "required": ["order_id"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "request_refund",
-            "description": (
-                "Propose a refund request. Amounts and approval are decided in code. "
-                "Requires explicit user confirmation in a subsequent turn before executing."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {"type": "integer", "minimum": 1},
-                    "reason": {
-                        "type": "string",
-                        "enum": ["missing", "wrong", "damaged", "cold", "late", "not_arrived"],
-                    },
-                    "item_ids": {
-                        "type": "array",
-                        "items": {"type": "integer", "minimum": 1},
-                        "default": [],
-                    },
-                },
-                "required": ["order_id", "reason"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "create_ticket",
-            "description": "Create a support ticket for a human agent.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "summary": {"type": "string", "minLength": 1, "maxLength": 500},
-                    "order_id": {"type": ["integer", "null"], "minimum": 1},
-                },
-                "required": ["summary"],
-                "additionalProperties": False,
-            },
-        },
-    },
-]
+            }
+        )
+    return schemas
+
+
+TOOL_SCHEMAS: list[dict[str, Any]] = _build_tool_schemas()
 
 
 def _reject_nonstandard_json_constant(token: str) -> Any:
@@ -217,10 +175,7 @@ def parse_tool_arguments(raw_arguments: Any) -> tuple[dict[str, Any] | None, str
 
 def validate_tool_arguments(
     tool_name: str, arguments: dict[str, Any]
-) -> tuple[
-    _StrictArgs | None,
-    Result | None,
-]:
+) -> tuple[_StrictArgs | None, Result | None]:
     """Strictly validate tool name and arguments against the allowed schema."""
     model = TOOL_ARG_MODELS.get(tool_name)
     if model is None:
@@ -243,110 +198,85 @@ def validate_tool_arguments(
         )
 
 
-def execute_tool(
+def _dispatch_tool(
     tool_name: str,
     validated_args: _StrictArgs,
     *,
     customer_id: int,
     session: Session,
 ) -> tuple[Result, list[Source]]:
-    """Execute one validated tool with the server-injected customer_id."""
-    try:
-        if tool_name == "search_docs":
-            assert isinstance(validated_args, SearchDocsArgs)
-            raw_sources = rag_search.search_docs(
-                validated_args.query, validated_args.k, session=session
-            )
-            sources = [Source.model_validate(item) for item in raw_sources]
-            return (
-                Result(
-                    ok=True,
-                    message=f"Found {len(sources)} policy sections.",
-                    data={"sources": [source.model_dump(mode="json") for source in sources]},
-                ),
-                sources,
-            )
-
-        if tool_name == "list_orders":
-            orders = orders_service.list_orders(customer_id, session=session)
-            serialized = [
-                OrderOut.model_validate(order).model_dump(mode="json") for order in orders
-            ]
-            return (
-                Result(
-                    ok=True,
-                    message=f"Found {len(serialized)} orders.",
-                    data={"orders": serialized},
-                ),
-                [],
-            )
-
-        if tool_name == "get_order":
-            assert isinstance(validated_args, GetOrderArgs)
-            order = orders_service.get_order(customer_id, validated_args.order_id, session=session)
-            order_data = OrderOut.model_validate(order).model_dump(mode="json")
-            return (
-                Result(
-                    ok=True,
-                    message=f"Loaded order {order_data['id']}.",
-                    data={"order": order_data},
-                ),
-                [],
-            )
-
-        if tool_name == "cancel_order":
-            assert isinstance(validated_args, CancelOrderArgs)
-            raw_result = orders_service.cancel_order(
-                customer_id, validated_args.order_id, session=session
-            )
-            return Result.model_validate(raw_result), []
-
-        if tool_name == "request_refund":
-            assert isinstance(validated_args, RequestRefundArgs)
-            raw_result = refunds_service.request_refund(
-                customer_id,
-                validated_args.order_id,
-                validated_args.reason,
-                validated_args.item_ids,
-                session=session,
-            )
-            return Result.model_validate(raw_result), []
-
-        if tool_name == "create_ticket":
-            assert isinstance(validated_args, CreateTicketArgs)
-            ticket = tickets_service.create_ticket(
-                customer_id,
-                validated_args.summary,
-                validated_args.order_id,
-                session=session,
-            )
-            ticket_data = TicketOut.model_validate(ticket).model_dump(mode="json")
-            return (
-                Result(
-                    ok=True,
-                    message=f"Created support ticket #{ticket_data['id']}.",
-                    data={"ticket": ticket_data, "ticket_id": ticket_data["id"]},
-                ),
-                [],
-            )
-    except orders_service.OrderNotFoundError:
-        order_id = getattr(validated_args, "order_id", None)
-        label = f"Order {order_id}" if order_id is not None else "Requested order"
+    if tool_name == "search_docs":
+        assert isinstance(validated_args, SearchDocsArgs)
+        raw_sources = rag_search.search_docs(
+            validated_args.query, validated_args.k, session=session
+        )
+        sources = [Source.model_validate(item) for item in raw_sources]
         return (
             Result(
-                ok=False,
-                message=f"{label} was not found.",
-                data={"error": "order_not_found"},
+                ok=True,
+                message=f"Found {len(sources)} policy sections.",
+                data={"sources": [source.model_dump(mode="json") for source in sources]},
+            ),
+            sources,
+        )
+
+    if tool_name == "list_orders":
+        orders = orders_service.list_orders(customer_id, session=session)
+        serialized = [OrderOut.model_validate(order).model_dump(mode="json") for order in orders]
+        return (
+            Result(
+                ok=True,
+                message=f"Found {len(serialized)} orders.",
+                data={"orders": serialized},
             ),
             [],
         )
-    except (ValueError, LookupError, RuntimeError, OSError, TimeoutError, ValidationError):
-        logger.exception("Tool '%s' failed while serving customer %s", tool_name, customer_id)
+
+    if tool_name == "get_order":
+        assert isinstance(validated_args, GetOrderArgs)
+        order = orders_service.get_order(customer_id, validated_args.order_id, session=session)
+        order_data = OrderOut.model_validate(order).model_dump(mode="json")
         return (
             Result(
-                ok=False,
-                message=f"The '{tool_name}' tool could not complete right now.",
-                data={"error": "service_error"},
+                ok=True,
+                message=f"Loaded order {order_data['id']}.",
+                data={"order": order_data},
+            ),
+            [],
+        )
+
+    if tool_name == "cancel_order":
+        assert isinstance(validated_args, CancelOrderArgs)
+        raw_result = orders_service.cancel_order(
+            customer_id, validated_args.order_id, session=session
+        )
+        return Result.model_validate(raw_result), []
+
+    if tool_name == "request_refund":
+        assert isinstance(validated_args, RequestRefundArgs)
+        raw_result = refunds_service.request_refund(
+            customer_id,
+            validated_args.order_id,
+            validated_args.reason,
+            validated_args.item_ids,
+            session=session,
+        )
+        return Result.model_validate(raw_result), []
+
+    if tool_name == "create_ticket":
+        assert isinstance(validated_args, CreateTicketArgs)
+        ticket = tickets_service.create_ticket(
+            customer_id,
+            validated_args.summary,
+            validated_args.order_id,
+            session=session,
+        )
+        ticket_data = TicketOut.model_validate(ticket).model_dump(mode="json")
+        return (
+            Result(
+                ok=True,
+                message=f"Created support ticket #{ticket_data['id']}.",
+                data={"ticket": ticket_data, "ticket_id": ticket_data["id"]},
             ),
             [],
         )
@@ -359,3 +289,41 @@ def execute_tool(
         ),
         [],
     )
+
+
+def execute_tool(
+    tool_name: str,
+    validated_args: _StrictArgs,
+    *,
+    customer_id: int,
+    session: Session,
+) -> tuple[Result, list[Source]]:
+    """Execute one validated tool inside a savepoint with server-injected customer_id."""
+    try:
+        with session.begin_nested():
+            return _dispatch_tool(
+                tool_name, validated_args, customer_id=customer_id, session=session
+            )
+    except orders_service.OrderNotFoundError:
+        order_id = getattr(validated_args, "order_id", None)
+        label = f"Order {order_id}" if order_id is not None else "Requested order"
+        return (
+            Result(
+                ok=False,
+                message=f"{label} was not found.",
+                data={"error": "order_not_found"},
+            ),
+            [],
+        )
+    except FATAL_DB_ERRORS:
+        raise
+    except RECOVERABLE_DB_ERRORS + TOOL_RUNTIME_ERRORS:
+        logger.exception("Tool '%s' failed while serving customer %s", tool_name, customer_id)
+        return (
+            Result(
+                ok=False,
+                message=f"The '{tool_name}' tool could not complete right now.",
+                data={"error": "service_error"},
+            ),
+            [],
+        )

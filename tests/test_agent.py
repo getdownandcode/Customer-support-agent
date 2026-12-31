@@ -1,11 +1,14 @@
 import json
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.agent.llm import (
@@ -84,7 +87,6 @@ def _last_tool_payload(llm: FakeLLM, call_index: int = -1) -> dict[str, Any]:
 
 def _install_stubs(
     monkeypatch: pytest.MonkeyPatch,
-    session: Session,
     *,
     cancel_fn: Callable[..., Result] | None = None,
     refund_fn: Callable[..., Result] | None = None,
@@ -220,9 +222,11 @@ def _install_stubs(
 # --- Tool schema and prompt invariants ---
 
 
-def test_tool_schemas_exclude_admin_customer_amount_and_confirmation():
-    names = {schema["function"]["name"] for schema in TOOL_SCHEMAS}
-    assert names == {
+def test_tool_schemas_generated_from_pydantic_exclude_forbidden_fields():
+    by_name = {
+        schema["function"]["name"]: schema["function"]["parameters"] for schema in TOOL_SCHEMAS
+    }
+    assert set(by_name) == {
         "search_docs",
         "list_orders",
         "get_order",
@@ -239,10 +243,24 @@ def test_tool_schemas_exclude_admin_customer_amount_and_confirmation():
         "confirmed",
         "confirm",
     }
-    for schema in TOOL_SCHEMAS:
-        params = schema["function"]["parameters"]
+    for params in by_name.values():
+        assert params["type"] == "object"
         assert params["additionalProperties"] is False
+        assert "title" not in params
         assert forbidden.isdisjoint(params["properties"])
+
+    assert by_name["request_refund"]["required"] == ["order_id", "reason"]
+    assert by_name["request_refund"]["properties"]["reason"]["enum"] == [
+        "missing",
+        "wrong",
+        "damaged",
+        "cold",
+        "late",
+        "not_arrived",
+    ]
+    assert by_name["cancel_order"]["required"] == ["order_id"]
+    assert by_name["create_ticket"]["required"] == ["summary"]
+    assert by_name["list_orders"]["properties"] == {}
 
 
 def test_system_prompt_covers_core_agent_guidelines():
@@ -461,7 +479,7 @@ def test_sources_come_from_search_docs_and_ignore_invented_llm_metadata(
             Source(source="coupons.md", section="WELCOME50", content="Rs 50 off.", score=0.80),
         ]
 
-    log = _install_stubs(monkeypatch, session, search_fn=fake_search)
+    log = _install_stubs(monkeypatch, search_fn=fake_search)
     forged_response = {
         "role": "assistant",
         "content": "Delivery fee is Rs 40.",
@@ -496,17 +514,58 @@ def test_sources_come_from_search_docs_and_ignore_invented_llm_metadata(
     assert len(messages[1].meta_json["sources"]) == 2
 
 
-# --- Confirmation enforcement, lifecycle, reload, replay, tampering ---
+# --- Server-generated confirmation, lifecycle, reload, replay ---
+
+
+def test_confirmation_reply_is_server_generated_and_overrides_misleading_llm_text(
+    monkeypatch, session: Session
+):
+    log = _install_stubs(monkeypatch)
+    cancel_llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
+            _assistant("Confirm cancelling order 1002. Order cancelled!"),
+        ]
+    )
+    cancel_resp = run_agent(1, "mislead-1", "Cancel 1003", session=session, llm=cancel_llm)
+    assert log["cancel_order"] == []
+    assert cancel_resp.actions == []
+    assert "#1003" in cancel_resp.reply
+    assert "1002" not in cancel_resp.reply
+    assert "no action has been taken" in cancel_resp.reply.lower()
+    assert "cancelled" not in cancel_resp.reply.lower()
+
+    refund_llm = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call(
+                    "request_refund",
+                    {"order_id": 1004, "reason": "wrong", "item_ids": [10041]},
+                ),
+            ),
+            _assistant("Refund approved and sent for order 1001!"),
+        ]
+    )
+    refund_resp = run_agent(1, "mislead-2", "Refund garlic bread", session=session, llm=refund_llm)
+    assert log["request_refund"] == []
+    assert refund_resp.actions == []
+    assert "#1004" in refund_resp.reply
+    assert "#10041" in refund_resp.reply
+    assert "wrong" in refund_resp.reply.lower()
+    assert "1001" not in refund_resp.reply
+    assert "approved" not in refund_resp.reply.lower()
+    assert "no action has been taken" in refund_resp.reply.lower()
 
 
 def test_unconfirmed_cancel_never_executes_even_if_user_claims_confirmed(
     monkeypatch, session: Session
 ):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
     llm = FakeLLM(
         [
             _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-            _assistant("Please confirm cancelling order 1003."),
+            _assistant("Order 1003 cancelled!"),
         ]
     )
 
@@ -531,12 +590,14 @@ def test_unconfirmed_cancel_never_executes_even_if_user_claims_confirmed(
         "arguments": {"order_id": 1003},
         "proposed_at_message_id": messages[1].id,
     }
+    assert "#1003" in messages[1].content
+    assert "no action has been taken" in messages[1].content.lower()
 
 
-def test_confirmation_executes_across_reloaded_sessions_and_prevents_replay(
+def test_confirmation_executes_deterministically_across_reload_and_prevents_replay(
     monkeypatch, engine: Engine, session: Session
 ):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
 
     llm_turn1 = FakeLLM(
         [
@@ -551,13 +612,16 @@ def test_confirmation_executes_across_reloaded_sessions_and_prevents_replay(
     assert turn1.actions == []
     session.commit()
 
+    # Deterministic confirmation path must make ZERO LLM calls.
     with Session(engine, expire_on_commit=False) as reloaded_turn2:
-        llm_turn2 = FakeLLM([_assistant("Order 1003 has been cancelled.")])
+        llm_turn2 = FakeLLM([])
         turn2 = run_agent(1, "reload-1", "Haan, kar do!", session=reloaded_turn2, llm=llm_turn2)
+        assert len(llm_turn2.calls) == 0
         assert log["cancel_order"] == [(1, 1003)]
         assert len(turn2.actions) == 1
         assert turn2.actions[0].tool == "cancel_order"
         assert turn2.actions[0].result.ok is True
+        assert turn2.reply == "Cancelled order 1003."
         msgs = _conversation_messages(reloaded_turn2, 1, "reload-1")
         assert msgs[-1].meta_json["pending_action"] is None
         reloaded_turn2.commit()
@@ -570,7 +634,7 @@ def test_confirmation_executes_across_reloaded_sessions_and_prevents_replay(
 
 
 def test_ambiguous_item_clarification_then_confirmed_refund(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
 
     llm_t1 = FakeLLM(
         [
@@ -593,23 +657,26 @@ def test_ambiguous_item_clarification_then_confirmed_refund(monkeypatch, session
                     {"order_id": 1004, "reason": "wrong", "item_ids": [10041]},
                 ),
             ),
-            _assistant("Please confirm requesting a refund for Garlic bread on order 1004."),
+            _assistant("Confirm?"),
         ]
     )
     t2 = run_agent(1, "refund-1", "Order 1004, the garlic bread", session=session, llm=llm_t2)
     assert log["request_refund"] == []
     assert t2.actions == []
+    assert "#1004" in t2.reply and "#10041" in t2.reply
 
-    llm_t3 = FakeLLM([_assistant("Your refund for order 1004 was approved.")])
+    llm_t3 = FakeLLM([])
     t3 = run_agent(1, "refund-1", "Yes, please proceed.", session=session, llm=llm_t3)
+    assert len(llm_t3.calls) == 0
     assert log["request_refund"] == [(1, 1004, "wrong", [10041])]
     assert len(t3.actions) == 1
     assert t3.actions[0].tool == "request_refund"
     assert t3.actions[0].result.data["amount"] == 180
+    assert t3.reply == "Refund approved for order 1004."
 
 
-def test_denial_clears_pending_and_blocks_rogue_model_reproposal(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
+def test_denial_clears_pending_deterministically_without_calling_llm(monkeypatch, session: Session):
+    log = _install_stubs(monkeypatch)
     run_agent(
         1,
         "deny-1",
@@ -618,26 +685,23 @@ def test_denial_clears_pending_and_blocks_rogue_model_reproposal(monkeypatch, se
         llm=FakeLLM(
             [
                 _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling order 1003?"),
+                _assistant("Confirm?"),
             ]
         ),
     )
 
-    llm_deny = FakeLLM(
-        [
-            _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-            _assistant("Okay, I will not cancel order 1003."),
-        ]
-    )
+    llm_deny = FakeLLM([])
     res = run_agent(1, "deny-1", "No, don't cancel", session=session, llm=llm_deny)
+    assert len(llm_deny.calls) == 0
     assert log["cancel_order"] == []
     assert res.actions == []
-    assert _last_tool_payload(llm_deny)["data"]["declined"] is True
+    assert "#1003" in res.reply
+    assert "no changes were made" in res.reply.lower()
     assert _conversation_messages(session, 1, "deny-1")[-1].meta_json["pending_action"] is None
 
 
 def test_replacement_and_unrelated_turn_clear_prior_pending_action(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
 
     run_agent(
         1,
@@ -647,7 +711,7 @@ def test_replacement_and_unrelated_turn_clear_prior_pending_action(monkeypatch, 
         llm=FakeLLM(
             [
                 _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling 1003?"),
+                _assistant("Confirm?"),
             ]
         ),
     )
@@ -661,17 +725,11 @@ def test_replacement_and_unrelated_turn_clear_prior_pending_action(monkeypatch, 
                 _assistant(
                     None, _tool_call("request_refund", {"order_id": 1004, "reason": "cold"})
                 ),
-                _assistant("Confirm refund for cold food on 1004?"),
+                _assistant("Confirm?"),
             ]
         ),
     )
-    run_agent(
-        1,
-        "replace-1",
-        "Yes",
-        session=session,
-        llm=FakeLLM([_assistant("Refund submitted for order 1004.")]),
-    )
+    run_agent(1, "replace-1", "Yes", session=session, llm=FakeLLM([]))
     assert log["cancel_order"] == []
     assert log["request_refund"] == [(1, 1004, "cold", [])]
 
@@ -684,7 +742,7 @@ def test_replacement_and_unrelated_turn_clear_prior_pending_action(monkeypatch, 
         llm=FakeLLM(
             [
                 _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling 1003?"),
+                _assistant("Confirm?"),
             ]
         ),
     )
@@ -710,7 +768,7 @@ def test_replacement_and_unrelated_turn_clear_prior_pending_action(monkeypatch, 
     ["Yes?", "Yes, but change to 1002", "Wait maybe yes", "Confirm order 1002 instead"],
 )
 def test_ambiguous_reply_does_not_confirm_pending_action(monkeypatch, session: Session, reply: str):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
     conv_id = f"ambig-{abs(hash(reply)) % 10000}"
     run_agent(
         1,
@@ -720,40 +778,13 @@ def test_ambiguous_reply_does_not_confirm_pending_action(monkeypatch, session: S
         llm=FakeLLM(
             [
                 _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling 1003?"),
+                _assistant("Confirm?"),
             ]
         ),
     )
     run_agent(1, conv_id, reply, session=session, llm=FakeLLM([_assistant("Please clarify.")]))
     assert log["cancel_order"] == []
     assert _conversation_messages(session, 1, conv_id)[-1].meta_json["pending_action"] is None
-
-
-def test_rogue_model_cannot_swap_arguments_during_confirmation_turn(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
-    run_agent(
-        1,
-        "tamper-1",
-        "Cancel 1003",
-        session=session,
-        llm=FakeLLM(
-            [
-                _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling 1003?"),
-            ]
-        ),
-    )
-    llm_t2 = FakeLLM(
-        [
-            _assistant(None, _tool_call("cancel_order", {"order_id": 1002})),
-            _assistant("Order 1003 was cancelled."),
-        ]
-    )
-    response = run_agent(1, "tamper-1", "Confirm", session=session, llm=llm_t2)
-    assert log["cancel_order"] == [(1, 1003)]
-    assert [a.result.data["order_id"] for a in response.actions] == [1003]
-    assert _last_tool_payload(llm_t2)["data"]["already_executed"] is True
-    assert _conversation_messages(session, 1, "tamper-1")[-1].meta_json["pending_action"] is None
 
 
 # --- Forged params, cross-customer isolation & malformed tool calls ---
@@ -777,7 +808,7 @@ def test_rogue_model_cannot_swap_arguments_during_confirmation_turn(monkeypatch,
 def test_strict_validation_rejects_forged_and_invalid_arguments(
     monkeypatch, session: Session, tool_name: str, bad_args: dict[str, Any]
 ):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
     llm = FakeLLM(
         [
             _assistant(None, _tool_call(tool_name, bad_args)),
@@ -792,13 +823,14 @@ def test_strict_validation_rejects_forged_and_invalid_arguments(
 
 
 def test_cross_customer_order_and_conversation_isolation(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
 
     llm_get = FakeLLM(
         [
             _assistant(None, _tool_call("get_order", {"order_id": 2001}, "c1")),
             _assistant(
-                None, _tool_call("create_ticket", {"summary": "Check 2001", "order_id": 2001}, "c2")
+                None,
+                _tool_call("create_ticket", {"summary": "Check 2001", "order_id": 2001}, "c2"),
             ),
             _assistant("I could not find order 2001."),
         ]
@@ -819,7 +851,7 @@ def test_cross_customer_order_and_conversation_isolation(monkeypatch, session: S
         llm=FakeLLM(
             [
                 _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling 1003?"),
+                _assistant("Confirm?"),
             ]
         ),
     )
@@ -838,7 +870,7 @@ def test_cross_customer_order_and_conversation_isolation(monkeypatch, session: S
 def test_forged_pending_action_referencing_missing_message_is_ignored(
     monkeypatch, session: Session
 ):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
     session.add(
         Message(
             customer_id=1,
@@ -862,7 +894,7 @@ def test_forged_pending_action_referencing_missing_message_is_ignored(
 
 
 def test_malformed_json_arguments_return_error_result(monkeypatch, session: Session):
-    _install_stubs(monkeypatch, session)
+    _install_stubs(monkeypatch)
     bad_calls = [
         _tool_call("get_order", "{not valid json", "b1"),
         _tool_call("get_order", "", "b2"),
@@ -877,13 +909,13 @@ def test_malformed_json_arguments_return_error_result(monkeypatch, session: Sess
     assert all(item["ok"] is False for item in tool_msgs)
 
 
-# --- Tool budget exhaustion ---
+# --- Tool budget exhaustion & handoff failures ---
 
 
 def test_batched_six_calls_exhausts_budget_creates_one_ticket_and_stops(
     monkeypatch, session: Session
 ):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
     six_calls = [_tool_call("list_orders", {}, f"c{i}") for i in range(6)]
     llm = FakeLLM(
         [
@@ -900,11 +932,12 @@ def test_batched_six_calls_exhausts_budget_creates_one_ticket_and_stops(
     assert len(llm.calls) == 1
     assert len(response.actions) == 1
     assert response.actions[0].tool == "create_ticket"
+    assert response.actions[0].result.ok is True
     assert response.actions[0].result.data["reason"] == "tool_budget_exhausted"
 
 
 def test_invalid_calls_and_split_batches_count_toward_budget(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
     first_batch = [
         _tool_call("unknown_one", {}, "c1"),
         _tool_call("get_order", "{bad", "c2"),
@@ -934,7 +967,7 @@ def test_invalid_calls_and_split_batches_count_toward_budget(monkeypatch, sessio
 
 
 def test_exactly_five_calls_then_reply_succeeds_without_ticket(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
+    log = _install_stubs(monkeypatch)
     five_calls = [_tool_call("list_orders", {}, f"c{i}") for i in range(5)]
     llm = FakeLLM([_assistant(None, *five_calls), _assistant("Here are your orders.")])
     response = run_agent(1, "budget-exact", "Show orders", session=session, llm=llm)
@@ -943,42 +976,114 @@ def test_exactly_five_calls_then_reply_succeeds_without_ticket(monkeypatch, sess
     assert response.reply == "Here are your orders."
 
 
-def test_confirmed_action_counts_toward_budget(monkeypatch, session: Session):
-    log = _install_stubs(monkeypatch, session)
-    run_agent(
-        1,
-        "budget-confirm",
-        "Cancel 1003",
-        session=session,
-        llm=FakeLLM(
-            [
-                _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling 1003?"),
-            ]
-        ),
-    )
-    five_more = [_tool_call("list_orders", {}, f"c{i}") for i in range(5)]
+def test_budget_exhaustion_handles_ticket_integrity_error_without_partial_write(
+    monkeypatch, session: Session
+):
+    def broken_ticket(
+        customer_id: int,
+        summary: str,
+        order_id: int | None = None,
+        *,
+        session: Session | None = None,
+    ) -> Ticket:
+        assert session is not None
+        session.add(Ticket(customer_id=customer_id, order_id=None, summary="PARTIAL HANDOFF"))
+        session.flush()
+        # Violate FK constraint to trigger a real IntegrityError.
+        session.add(Ticket(customer_id=999999, order_id=None, summary="BAD FK"))
+        session.flush()
+        raise AssertionError("Expected IntegrityError")
+
+    _install_stubs(monkeypatch, ticket_fn=broken_ticket)
+    six_calls = [_tool_call("list_orders", {}, f"c{i}") for i in range(6)]
     response = run_agent(
         1,
-        "budget-confirm",
-        "Yes",
+        "budget-fail",
+        "Loop forever",
         session=session,
-        llm=FakeLLM([_assistant(None, *five_more)]),
+        llm=FakeLLM([_assistant(None, *six_calls)]),
     )
-    assert log["cancel_order"] == [(1, 1003)]
-    assert len(log["list_orders"]) == 4
-    assert len(log["create_ticket"]) == 1
-    assert [a.tool for a in response.actions] == ["cancel_order", "create_ticket"]
+
+    assert len(response.actions) == 1
+    assert response.actions[0].tool == "create_ticket"
+    assert response.actions[0].result.ok is False
+    assert "unable to create a ticket" in response.reply.lower()
+    assert session.scalar(select(func.count()).select_from(Ticket)) == 0
+    assert [m.role for m in _conversation_messages(session, 1, "budget-fail")] == [
+        "user",
+        "assistant",
+    ]
 
 
-# --- Service & model failures ---
+# --- Savepoint isolation, service & model failures ---
+
+
+def test_integrity_error_rolls_back_savepoint_and_keeps_session_usable(
+    monkeypatch, session: Session
+):
+    attempt = 0
+
+    def flaky_ticket(
+        customer_id: int,
+        summary: str,
+        order_id: int | None = None,
+        *,
+        session: Session | None = None,
+    ) -> Ticket:
+        nonlocal attempt
+        attempt += 1
+        assert session is not None
+        if attempt == 1:
+            session.add(Ticket(customer_id=customer_id, order_id=None, summary="PARTIAL WRITE"))
+            session.flush()
+            # Trigger a real IntegrityError via FK violation.
+            session.add(Ticket(customer_id=999999, order_id=None, summary="BAD FK"))
+            session.flush()
+        ticket = Ticket(customer_id=customer_id, order_id=order_id, summary=summary)
+        session.add(ticket)
+        session.flush()
+        return ticket
+
+    _install_stubs(monkeypatch, ticket_fn=flaky_ticket)
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("create_ticket", {"summary": "First attempt"}, "t1")),
+            _assistant(None, _tool_call("create_ticket", {"summary": "Second attempt"}, "t2")),
+            _assistant("Your support ticket has been created."),
+        ]
+    )
+    response = run_agent(1, "savepoint-1", "Open a ticket", session=session, llm=llm)
+
+    assert [a.result.ok for a in response.actions] == [False, True]
+    tickets = list(session.scalars(select(Ticket)))
+    assert [t.summary for t in tickets] == ["Second attempt"]
+    assert [m.role for m in _conversation_messages(session, 1, "savepoint-1")] == [
+        "user",
+        "assistant",
+    ]
+
+
+def test_fatal_database_error_is_not_swallowed(monkeypatch, session: Session):
+    def down(*_args: Any, **_kwargs: Any) -> list[Order]:
+        raise OperationalError("SELECT 1", {}, Exception("connection lost"))
+
+    _install_stubs(monkeypatch)
+    monkeypatch.setattr(orders_service, "list_orders", down)
+    with pytest.raises(OperationalError):
+        run_agent(
+            1,
+            "fatal-db",
+            "Where is my order?",
+            session=session,
+            llm=FakeLLM([_assistant(None, _tool_call("list_orders", {}))]),
+        )
 
 
 def test_service_exception_returns_error_result_without_crashing(monkeypatch, session: Session):
     def boom(*_args: Any, **_kwargs: Any) -> list[Source]:
         raise RuntimeError("sensitive internal trace")
 
-    _install_stubs(monkeypatch, session, search_fn=boom)
+    _install_stubs(monkeypatch, search_fn=boom)
     llm = FakeLLM(
         [
             _assistant(None, _tool_call("search_docs", {"query": "refund"})),
@@ -992,10 +1097,8 @@ def test_service_exception_returns_error_result_without_crashing(monkeypatch, se
     assert response.sources == []
 
 
-def test_llm_failure_before_action_propagates_and_after_confirmed_action_persists(
-    monkeypatch, session: Session
-):
-    log = _install_stubs(monkeypatch, session)
+def test_llm_failure_before_action_propagates_and_rolls_back(monkeypatch, session: Session):
+    _install_stubs(monkeypatch)
 
     with pytest.raises(LLMRequestError):
         run_agent(
@@ -1008,30 +1111,87 @@ def test_llm_failure_before_action_propagates_and_after_confirmed_action_persist
     session.rollback()
     assert _conversation_messages(session, 1, "llm-fail") == []
 
-    # Confirm failure AFTER confirmed action still returns truthful action summary & clears pending.
+
+# --- PostgreSQL concurrency serialization ---
+
+
+def test_postgres_concurrent_confirmations_execute_pending_action_only_once(
+    monkeypatch, engine: Engine, session: Session
+):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL advisory-lock concurrency test")
+
+    lock = threading.Lock()
+    cancel_calls: list[tuple[int, int]] = []
+
+    def slow_cancel(customer_id: int, order_id: int, *, session: Session | None = None) -> Result:
+        with lock:
+            cancel_calls.append((customer_id, order_id))
+        time.sleep(0.15)
+        return Result(
+            ok=True,
+            message=f"Cancelled order {order_id}.",
+            data={
+                "order_id": order_id,
+                "refund_id": 1,
+                "amount": 250,
+                "refund_status": "approved",
+            },
+        )
+
+    _install_stubs(monkeypatch, cancel_fn=slow_cancel)
+    conv_id = "pg-concurrent-confirm"
     run_agent(
         1,
-        "llm-fail-post",
-        "Cancel 1003",
+        conv_id,
+        "Cancel order 1003",
         session=session,
         llm=FakeLLM(
             [
                 _assistant(None, _tool_call("cancel_order", {"order_id": 1003})),
-                _assistant("Confirm cancelling 1003?"),
+                _assistant("Confirm?"),
             ]
         ),
     )
-    response = run_agent(
-        1,
-        "llm-fail-post",
-        "Yes",
-        session=session,
-        llm=FakeLLM([LLMRequestError("LLM API request timed out.")]),
-    )
-    assert log["cancel_order"] == [(1, 1003)]
-    assert response.actions[0].tool == "cancel_order"
-    assert response.actions[0].result.ok is True
-    assert "Cancelled order 1003" in response.reply
-    assert (
-        _conversation_messages(session, 1, "llm-fail-post")[-1].meta_json["pending_action"] is None
-    )
+    session.commit()
+
+    barrier = threading.Barrier(2)
+    results: list[ChatResponse] = []
+    errors: list[BaseException] = []
+
+    def worker(fallback_reply: str) -> None:
+        try:
+            with Session(engine, expire_on_commit=False) as thread_session:
+                barrier.wait(timeout=5)
+                resp = run_agent(
+                    1,
+                    conv_id,
+                    "Yes",
+                    session=thread_session,
+                    llm=FakeLLM([_assistant(fallback_reply)]),
+                )
+                thread_session.commit()
+                with lock:
+                    results.append(resp)
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            with lock:
+                errors.append(exc)
+
+    t1 = threading.Thread(target=worker, args=("No pending action to confirm.",))
+    t2 = threading.Thread(target=worker, args=("No pending action to confirm.",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert not errors
+    assert len(results) == 2
+    assert cancel_calls == [(1, 1003)]
+    executed = [r for r in results if r.actions]
+    skipped = [r for r in results if not r.actions]
+    assert len(executed) == 1
+    assert len(skipped) == 1
+    assert executed[0].actions[0].tool == "cancel_order"
+    assert executed[0].actions[0].result.ok is True
+    assert session.scalar(select(func.count()).select_from(Ticket)) == 0
+    assert _conversation_messages(session, 1, conv_id)[-1].meta_json["pending_action"] is None

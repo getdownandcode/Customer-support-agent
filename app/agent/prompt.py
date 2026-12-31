@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from app.schemas import Action, PendingAction
+from app.schemas import PendingAction
 
 SYSTEM_PROMPT = """\
 You are QuickBite's customer support assistant.
@@ -33,25 +33,6 @@ Actions and confirmation:
 - You may create a support ticket directly with create_ticket when the user asks for a human agent
   or accepts a ticket offer.
 """
-
-
-def build_pending_executed_note(action: Action) -> str:
-    payload = action.result.model_dump(mode="json")
-    return (
-        "The user explicitly confirmed the previously proposed action, and the server "
-        f"executed {action.tool}. Exact tool result: {json.dumps(payload, sort_keys=True)}. "
-        "Do not call cancel_order or request_refund again for this request. "
-        "Summarize the actual outcome accurately; never claim success unless ok is true."
-    )
-
-
-def build_pending_declined_note(pending: PendingAction) -> str:
-    return (
-        f"The user declined the previously proposed {pending.tool} action "
-        f"(arguments: {json.dumps(pending.arguments, sort_keys=True)}). "
-        "It was NOT executed and has been cleared. Do not propose or execute it again "
-        "in this turn; acknowledge politely."
-    )
 
 
 def build_pending_cleared_note(pending: PendingAction) -> str:

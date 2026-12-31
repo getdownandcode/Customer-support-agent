@@ -1,21 +1,20 @@
+import hashlib
 import json
 import logging
 import re
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.agent.llm import LLMClient, LLMError, OpenAICompatibleClient
-from app.agent.prompt import (
-    build_pending_cleared_note,
-    build_pending_declined_note,
-    build_pending_executed_note,
-    format_history_messages,
-)
+from app.agent.llm import LLMClient, OpenAICompatibleClient
+from app.agent.prompt import build_pending_cleared_note, format_history_messages
 from app.agent.tools import (
     ACTION_RESULT_TOOLS,
+    FATAL_DB_ERRORS,
     MUTATING_TOOLS,
+    RECOVERABLE_DB_ERRORS,
+    TOOL_RUNTIME_ERRORS,
     TOOL_SCHEMAS,
     execute_tool,
     parse_tool_arguments,
@@ -120,26 +119,53 @@ EXPLICIT_DENIALS = frozenset(
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
-def _normalize_decision_text(text: str) -> str | None:
-    stripped = text.strip()
+def _normalize_decision_text(text_value: str) -> str | None:
+    stripped = text_value.strip()
     if not stripped or "?" in stripped:
         return None
     normalized = stripped.lower().replace(",", " ").rstrip(".! ")
     return _WHITESPACE_RE.sub(" ", normalized).strip()
 
 
-def is_explicit_confirmation(text: str) -> bool:
-    normalized = _normalize_decision_text(text)
+def is_explicit_confirmation(text_value: str) -> bool:
+    normalized = _normalize_decision_text(text_value)
     return normalized is not None and normalized in EXPLICIT_CONFIRMATIONS
 
 
-def is_explicit_denial(text: str) -> bool:
-    normalized = _normalize_decision_text(text)
+def is_explicit_denial(text_value: str) -> bool:
+    normalized = _normalize_decision_text(text_value)
     return normalized is not None and normalized in EXPLICIT_DENIALS
 
 
-def _canonical_action_key(tool_name: str, arguments: dict[str, Any]) -> tuple[str, str]:
-    return tool_name, json.dumps(arguments, sort_keys=True)
+def _conversation_lock_key(customer_id: int, conversation_id: str) -> int:
+    digest = hashlib.blake2b(f"{customer_id}:{conversation_id}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, byteorder="big", signed=True)
+
+
+def _acquire_conversation_lock(session: Session, customer_id: int, conversation_id: str) -> None:
+    if session.get_bind().dialect.name == "postgresql":
+        key = _conversation_lock_key(customer_id, conversation_id)
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+
+
+def _describe_pending_action(tool_name: str, arguments: dict[str, Any]) -> str:
+    order_id = arguments["order_id"]
+    if tool_name == "cancel_order":
+        return f"cancel order #{order_id}"
+    reason = str(arguments["reason"]).replace("_", " ")
+    item_ids = arguments.get("item_ids") or []
+    if item_ids:
+        items_text = ", ".join(f"#{item_id}" for item_id in item_ids)
+        return f"request a refund for items {items_text} on order #{order_id} (reason: {reason})"
+    return f"request a refund for order #{order_id} (reason: {reason})"
+
+
+def _format_confirmation_prompt(tool_name: str, arguments: dict[str, Any]) -> str:
+    description = _describe_pending_action(tool_name, arguments)
+    return (
+        f"Please confirm: {description}? No action has been taken yet. "
+        "Reply 'Yes' to proceed or 'No' to cancel this request."
+    )
 
 
 def _merge_sources(existing: list[Source], new_sources: list[Source]) -> list[Source]:
@@ -227,34 +253,45 @@ def _create_exhaustion_ticket(
     user_message: str,
     max_calls: int,
     session: Session,
-) -> tuple[Action | None, str]:
+) -> tuple[Action, str]:
     snippet = user_message.strip().replace("\n", " ")[:180]
     summary = f"Support loop reached {max_calls}-tool limit while handling: {snippet}"
     try:
-        ticket = tickets_service.create_ticket(customer_id, summary, order_id=None, session=session)
-        ticket_data = TicketOut.model_validate(ticket).model_dump(mode="json")
-        result = Result(
-            ok=True,
-            message=f"Created support ticket #{ticket_data['id']}.",
-            data={
-                "ticket": ticket_data,
-                "ticket_id": ticket_data["id"],
-                "handoff": True,
-                "reason": "tool_budget_exhausted",
-            },
-        )
-        reply = (
-            "I could not complete your request within the allowed tool steps, "
-            f"so I created support ticket #{ticket_data['id']} for our team to follow up."
-        )
-        return Action(tool="create_ticket", result=result), reply
-    except (ValueError, LookupError, RuntimeError, OSError, TimeoutError):
+        with session.begin_nested():
+            ticket = tickets_service.create_ticket(
+                customer_id, summary, order_id=None, session=session
+            )
+            ticket_data = TicketOut.model_validate(ticket).model_dump(mode="json")
+    except FATAL_DB_ERRORS:
+        raise
+    except RECOVERABLE_DB_ERRORS + TOOL_RUNTIME_ERRORS:
         logger.exception("Failed to create budget-exhaustion ticket for customer %s", customer_id)
+        result = Result(
+            ok=False,
+            message="Unable to create a support ticket automatically right now.",
+            data={"error": "service_error", "reason": "tool_budget_exhausted"},
+        )
         reply = (
             "I could not complete your request within the allowed tool steps, "
             "and I was unable to create a ticket automatically. Please try again."
         )
-        return None, reply
+        return Action(tool="create_ticket", result=result), reply
+
+    result = Result(
+        ok=True,
+        message=f"Created support ticket #{ticket_data['id']}.",
+        data={
+            "ticket": ticket_data,
+            "ticket_id": ticket_data["id"],
+            "handoff": True,
+            "reason": "tool_budget_exhausted",
+        },
+    )
+    reply = (
+        "I could not complete your request within the allowed tool steps, "
+        f"so I created support ticket #{ticket_data['id']} for our team to follow up."
+    )
+    return Action(tool="create_ticket", result=result), reply
 
 
 def _finalize_reply(
@@ -262,14 +299,11 @@ def _finalize_reply(
     actions: list[Action],
     proposed_pending: tuple[str, dict[str, Any]] | None,
 ) -> str:
-    if isinstance(content, str) and content.strip():
-        return content.strip()
     if proposed_pending is not None:
         tool_name, arguments = proposed_pending
-        return (
-            f"Please confirm if you would like me to proceed with {tool_name} "
-            f"({json.dumps(arguments, sort_keys=True)})."
-        )
+        return _format_confirmation_prompt(tool_name, arguments)
+    if isinstance(content, str) and content.strip():
+        return content.strip()
     if actions:
         return " ".join(action.result.message for action in actions)
     return "I could not generate a response. Please rephrase your question or ask for a ticket."
@@ -333,8 +367,6 @@ def _process_tool_call(
     *,
     customer_id: int,
     session: Session,
-    confirmed_executed: bool,
-    declined_key: tuple[str, str] | None,
     proposed_pending: tuple[str, dict[str, Any]] | None,
 ) -> tuple[Result, list[Source], Action | None, tuple[str, dict[str, Any]] | None]:
     if not isinstance(call, dict):
@@ -394,40 +426,13 @@ def _process_tool_call(
 
     if tool_name in MUTATING_TOOLS:
         dumped_args = validated_args.model_dump()
-        key = _canonical_action_key(tool_name, dumped_args)
-        if confirmed_executed:
-            return (
-                Result(
-                    ok=False,
-                    message=(
-                        "A confirmed action was already executed in this turn. "
-                        "Do not propose or execute another cancellation or refund."
-                    ),
-                    data={"already_executed": True},
-                ),
-                [],
-                None,
-                proposed_pending,
-            )
-        if declined_key is not None and key == declined_key:
-            return (
-                Result(
-                    ok=False,
-                    message="The user declined this action. Do not propose or execute it again.",
-                    data={"declined": True},
-                ),
-                [],
-                None,
-                proposed_pending,
-            )
         return (
             Result(
                 ok=False,
                 message=(
                     f"Confirmation required before executing {tool_name}. "
                     "No action has been taken yet. Ask the user to explicitly confirm "
-                    f"{tool_name} with arguments {json.dumps(dumped_args, sort_keys=True)} "
-                    "in their next turn."
+                    f"{_describe_pending_action(tool_name, dumped_args)} in their next turn."
                 ),
                 data={
                     "confirmation_required": True,
@@ -461,6 +466,7 @@ def run_agent(
     max_calls = min(get_settings().max_tool_calls, MAX_TOOL_CALLS_CAP)
 
     with session_scope(session) as db:
+        _acquire_conversation_lock(db, customer_id, cleaned_conversation)
         history = list(
             db.scalars(
                 select(Message)
@@ -483,55 +489,61 @@ def run_agent(
         db.add(user_msg)
         db.flush()
 
-        sources: list[Source] = []
-        actions: list[Action] = []
-        system_notes: list[str] = []
-        declined_key: tuple[str, str] | None = None
-        proposed_pending: tuple[str, dict[str, Any]] | None = None
-        attempted_calls = 0
-        confirmed_executed = False
-
+        # Resolve explicit confirmation or denial deterministically with no extra LLM call.
         if active_pending is not None and active_pending.proposed_at_message_id < user_msg.id:
             if is_explicit_confirmation(cleaned_message):
                 validated, validation_err = validate_tool_arguments(
                     active_pending.tool, active_pending.arguments
                 )
                 if validated is not None and validation_err is None:
-                    attempted_calls += 1
                     result, _ = execute_tool(
                         active_pending.tool, validated, customer_id=customer_id, session=db
                     )
                     action = Action(tool=active_pending.tool, result=result)
-                    actions.append(action)
-                    system_notes.append(build_pending_executed_note(action))
-                    confirmed_executed = True
+                    _persist_assistant_message(
+                        db,
+                        customer_id=customer_id,
+                        conversation_id=cleaned_conversation,
+                        reply=result.message,
+                        sources=[],
+                        actions=[action],
+                        proposed_pending=None,
+                    )
+                    return ChatResponse(reply=result.message, sources=[], actions=[action])
             elif is_explicit_denial(cleaned_message):
-                declined_key = _canonical_action_key(active_pending.tool, active_pending.arguments)
-                system_notes.append(build_pending_declined_note(active_pending))
-            else:
-                system_notes.append(build_pending_cleared_note(active_pending))
+                description = _describe_pending_action(
+                    active_pending.tool, active_pending.arguments
+                )
+                reply = (
+                    f"Okay, I cancelled your pending request to {description}. "
+                    "No changes were made."
+                )
+                _persist_assistant_message(
+                    db,
+                    customer_id=customer_id,
+                    conversation_id=cleaned_conversation,
+                    reply=reply,
+                    sources=[],
+                    actions=[],
+                    proposed_pending=None,
+                )
+                return ChatResponse(reply=reply, sources=[], actions=[])
 
+        system_notes = [build_pending_cleared_note(active_pending)] if active_pending else []
         llm_messages = format_history_messages(
             [(msg.role, msg.content) for msg in [*history, user_msg]],
             system_notes=system_notes,
         )
 
-        reply = ""
+        sources: list[Source] = []
+        actions: list[Action] = []
+        proposed_pending: tuple[str, dict[str, Any]] | None = None
+        attempted_calls = 0
         exhausted = False
-        while True:
-            try:
-                assistant_response = llm_client.complete(llm_messages, TOOL_SCHEMAS)
-            except LLMError:
-                if confirmed_executed:
-                    logger.warning(
-                        "LLM failed after confirmed action ran for customer %s; "
-                        "returning deterministic action summary.",
-                        customer_id,
-                    )
-                    reply = " ".join(action.result.message for action in actions)
-                    break
-                raise
+        reply = ""
 
+        while True:
+            assistant_response = llm_client.complete(llm_messages, TOOL_SCHEMAS)
             raw_tool_calls = assistant_response.get("tool_calls") or []
             if not isinstance(raw_tool_calls, list):
                 raise ValueError("LLM assistant tool_calls must be a list.")
@@ -563,8 +575,6 @@ def run_agent(
                     call,
                     customer_id=customer_id,
                     session=db,
-                    confirmed_executed=confirmed_executed,
-                    declined_key=declined_key,
                     proposed_pending=proposed_pending,
                 )
                 if new_sources:
@@ -584,8 +594,7 @@ def run_agent(
                 ticket_action, reply = _create_exhaustion_ticket(
                     customer_id, cleaned_message, max_calls, db
                 )
-                if ticket_action is not None:
-                    actions.append(ticket_action)
+                actions.append(ticket_action)
                 break
 
         _persist_assistant_message(
