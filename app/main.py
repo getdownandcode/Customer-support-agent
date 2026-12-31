@@ -21,6 +21,13 @@ logger = logging.getLogger(__name__)
 WEB_DIR = PROJECT_ROOT / "web"
 
 
+class WebFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     engine = get_engine()
@@ -70,9 +77,9 @@ def create_app() -> FastAPI:
 
     @app.get("/admin", include_in_schema=False)
     def admin_page() -> FileResponse:
-        return FileResponse(WEB_DIR / "admin.html")
+        return FileResponse(WEB_DIR / "admin.html", headers={"Cache-Control": "no-cache"})
 
-    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    app.mount("/", WebFiles(directory=WEB_DIR, html=True), name="web")
     return app
 
 

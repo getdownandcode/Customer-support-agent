@@ -19,6 +19,15 @@ class StreamDisconnected(RuntimeError):
     pass
 
 
+class ChatStreamingResponse(StreamingResponse):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # ASGI send failures do not always close the generator themselves.
+            await self.body_iterator.aclose()
+
+
 def frame(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -99,7 +108,7 @@ def chat_stream(body: ChatRequest, customer_id: int) -> StreamingResponse:
             # A blocking provider request can finish later; it must not commit after disconnect.
             disconnected.set()
 
-    return StreamingResponse(
+    return ChatStreamingResponse(
         events(),
         media_type="text/event-stream",
         headers={

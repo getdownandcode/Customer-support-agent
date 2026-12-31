@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.requests import ClientDisconnect
 
 from app import main
 from app.agent import loop
@@ -236,6 +237,53 @@ def test_capacity_error_does_not_open_a_database_session(streaming, monkeypatch)
             },
         )
     ]
+
+
+def test_transport_send_failure_rolls_back_and_releases_capacity(streaming, monkeypatch, engine):
+    _, done = streaming
+    entered, release = Event(), Event()
+
+    class BlockingLLM:
+        calls = 0
+
+        def complete(self, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return tool("create_ticket", summary="Help", order_id=1002)
+            entered.set()
+            assert release.wait(2)
+            return {"content": "Ready"}
+
+    monkeypatch.setattr(loop, "OpenAICompatibleClient", BlockingLLM)
+
+    async def scenario():
+        result = response()
+
+        async def receive():
+            await asyncio.Future()
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                assert await asyncio.to_thread(entered.wait, 1)
+                raise OSError("closed socket")
+
+        try:
+            with pytest.raises(ClientDisconnect):
+                await result({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+            release.set()
+            assert await asyncio.to_thread(done.wait, 2)
+        finally:
+            release.set()
+            await result.body_iterator.aclose()
+
+    asyncio.run(scenario())
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(Message)) == 0
+        assert db.scalar(select(func.count()).select_from(Ticket)) == 0
+    for _ in range(4):
+        assert stream.STREAM_SLOTS.acquire(timeout=1)
+    for _ in range(4):
+        stream.STREAM_SLOTS.release()
 
 
 def test_stream_route_rejects_customer_override_and_scopes_order_access(
