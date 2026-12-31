@@ -47,7 +47,7 @@ const ordersRetry = document.getElementById('orders-retry');
 const ordersRefresh = document.getElementById('orders-refresh');
 
 let historyReady = false;
-let knownMessageCount = 0;
+let knownMessages = [];
 let orders = [];
 let ordersRequest = 0;
 let composerEnabled = false;
@@ -168,7 +168,7 @@ function appendMessage(rawMessage) {
 }
 
 function renderHistoryList(history) {
-  knownMessageCount = history.length;
+  knownMessages = history.slice();
   replaceChildren(document, chatLog, history.map(renderMessage));
   if (history.length === 0) {
     chatEmpty.hidden = false;
@@ -238,7 +238,7 @@ async function loadHistory() {
   }
 }
 
-async function recoverAfterAmbiguousError(error, previousCount, sentMessage) {
+async function recoverAfterAmbiguousError(error, previousHistory, sentMessage) {
   setChatStatus('Checking whether your message was saved…', { active: true });
   let fresh;
   try {
@@ -253,7 +253,7 @@ async function recoverAfterAmbiguousError(error, previousCount, sentMessage) {
     return { shouldFocusInput: false };
   }
 
-  const reconciliation = reconcileRecoveredHistory(fresh, previousCount);
+  const reconciliation = reconcileRecoveredHistory(fresh, previousHistory, sentMessage);
   if (reconciliation.status === 'committed') {
     renderHistoryList(fresh);
     if (chatInput.value.trim() === sentMessage) {
@@ -263,6 +263,18 @@ async function recoverAfterAmbiguousError(error, previousCount, sentMessage) {
     hideChatError();
     chatLoadError.hidden = true;
     setChatStatus('Reply recovered from conversation history.');
+    void loadOrders({ refreshing: true });
+    return { shouldFocusInput: false };
+  }
+
+  if (reconciliation.status === 'uncertain') {
+    renderHistoryList(fresh);
+    historyReady = false;
+    const message =
+      `${errorText(error)} The conversation changed, and we could not match a reply to your message. Your draft is preserved. Reload and review the conversation before sending again.`;
+    setChatStatus('Could not confirm which reply belongs to your message.');
+    showChatError(message);
+    showReloadControl(message);
     void loadOrders({ refreshing: true });
     return { shouldFocusInput: false };
   }
@@ -296,7 +308,7 @@ async function handleSubmit(event) {
     return;
   }
 
-  const previousCount = knownMessageCount;
+  const previousHistory = knownMessages.slice();
   hideChatError();
   const outcome = await sendGate.run(async () => {
     setComposerEnabled(false);
@@ -313,7 +325,10 @@ async function handleSubmit(event) {
         content: response.reply,
         meta_json: { sources: response.sources, actions: response.actions },
       });
-      knownMessageCount += 2;
+      knownMessages.push(
+        { role: 'user', content: message },
+        { role: 'assistant', content: response.reply }
+      );
       if (chatInput.value.trim() === message) {
         chatInput.value = '';
         autoGrowInput();
@@ -325,7 +340,7 @@ async function handleSubmit(event) {
       return { shouldFocusInput: false };
     } catch (error) {
       if (error instanceof ApiError && error.ambiguous) {
-        return await recoverAfterAmbiguousError(error, previousCount, message);
+        return await recoverAfterAmbiguousError(error, previousHistory, message);
       }
       setChatStatus('Message not sent.');
       showChatError(errorText(error));

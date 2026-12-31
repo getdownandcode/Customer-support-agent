@@ -823,6 +823,58 @@ test('ambiguous SSE disconnect with partial history locks composer until reload 
   assert.equal(document.getElementById('chat-load-error').hidden, true);
 });
 
+for (const includeMatchingTurn of [false, true]) {
+  test(`ambiguous recovery preserves draft and locks sends for ${includeMatchingTurn ? 'concurrent' : 'unrelated'} history`, async () => {
+    const conversationId = `conv-attribution-${includeMatchingTurn}`;
+    const sentMessage = 'Cancel order 1003';
+    const rows = [
+      ...(includeMatchingTurn ? [['user', sentMessage], ['assistant', 'Please confirm.']] : []),
+      ['user', 'Explain delivery fees'],
+      ['assistant', 'The delivery fee is Rs 40.'],
+    ];
+    const changedHistory = rows.map(([role, content], index) => ({
+      id: 100 + index, conversation_id: conversationId, role, content,
+      meta_json: {}, created_at: '2026-12-31T09:00:00Z',
+    }));
+    let historyCalls = 0;
+    let streamCalls = 0;
+    const page = await loadController({
+      script: 'app.js', htmlFile: 'index.html', caseId: conversationId,
+      storage: new MemoryStorage({ 'quickbite.conversation_id': conversationId }),
+      responder: (call) => {
+        if (call.url === '/api/orders') return jsonResponse([]);
+        if (call.url === `/api/chat/${conversationId}` && call.method === 'GET') {
+          historyCalls += 1;
+          return jsonResponse(historyCalls === 1 ? [] : changedHistory);
+        }
+        if (call.url === '/api/chat/stream' && call.method === 'POST') {
+          streamCalls += 1;
+          return sseResponse([sseFrame('status', { message: 'Checking your order…' })]);
+        }
+        return detailResponse('Unexpected route', 404);
+      },
+    });
+    const { document } = page;
+    const input = document.getElementById('chat-input');
+    const form = document.getElementById('chat-form');
+    await waitFor(() => input.disabled === false);
+    input.value = sentMessage;
+    await form.requestSubmit();
+    assert.equal(input.value, sentMessage);
+    assert.equal(input.disabled, true);
+    assert.equal(document.getElementById('chat-send').disabled, true);
+    assert.match(document.getElementById('chat-error').textContent, /could not match a reply/);
+    assert.equal(document.getElementById('chat-load-error').hidden, false);
+    await form.requestSubmit();
+    await document.sampleButtons[0].click();
+    assert.equal(streamCalls, 1, 'uncertain attribution must not allow another POST');
+    await document.getElementById('chat-retry').click();
+    await waitFor(() => historyCalls === 3 && input.disabled === false);
+    assert.equal(input.value, sentMessage, 'an explicit reload must preserve the draft too');
+    assert.equal(streamCalls, 1);
+  });
+}
+
 test('admin approve disables controls while pending, sends payload and refreshes both lists', async () => {
   let refunds = [sampleRefund];
   let tickets = [sampleTicket];

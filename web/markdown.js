@@ -5,6 +5,7 @@ const FENCE_OPEN_PATTERN = /^(`{3,}|~{3,})([\w+-]*)\s*$/;
 const ORDERED_ITEM_PATTERN = /^([ \t]*)(\d+)[.)]\s+(.*)$/;
 const UNORDERED_ITEM_PATTERN = /^([ \t]*)([-*+])\s+(.*)$/;
 const ESCAPABLE_CHARS = new Set(['\\', '*', '_', '`', '[', ']', '(', ')', '#', '+', '-', '.']);
+const MAX_NESTING = 32;
 
 function indentWidth(rawIndent) {
   let width = 0;
@@ -108,7 +109,11 @@ function parseLinkAt(text, startIndex) {
   };
 }
 
-function renderInlineInto(doc, parent, text) {
+function renderInlineInto(doc, parent, text, depth = 0) {
+  if (depth >= MAX_NESTING) {
+    appendText(doc, parent, text);
+    return;
+  }
   let buffer = '';
   const flushBuffer = () => {
     if (buffer) {
@@ -164,7 +169,7 @@ function renderInlineInto(doc, parent, text) {
               rel: 'noopener noreferrer',
             },
           });
-          renderInlineInto(doc, anchor, link.rawLabel);
+          renderInlineInto(doc, anchor, link.rawLabel, depth + 1);
           parent.appendChild(anchor);
         } else {
           // Keep unsafe protocols literal as plain text.
@@ -189,7 +194,7 @@ function renderInlineInto(doc, parent, text) {
             flushBuffer();
             const strong = createEl(doc, 'strong');
             const em = createEl(doc, 'em');
-            renderInlineInto(doc, em, text.slice(i + 3, closeIndex));
+            renderInlineInto(doc, em, text.slice(i + 3, closeIndex), depth + 1);
             strong.appendChild(em);
             parent.appendChild(strong);
             i = closeIndex + 3;
@@ -212,7 +217,7 @@ function renderInlineInto(doc, parent, text) {
           if (ch === '*' || !isWordChar(after)) {
             flushBuffer();
             const strong = createEl(doc, 'strong');
-            renderInlineInto(doc, strong, text.slice(i + 2, closeIndex));
+            renderInlineInto(doc, strong, text.slice(i + 2, closeIndex), depth + 1);
             parent.appendChild(strong);
             i = closeIndex + 2;
             continue;
@@ -234,7 +239,7 @@ function renderInlineInto(doc, parent, text) {
           if (after !== ch && (ch === '*' || !isWordChar(after))) {
             flushBuffer();
             const em = createEl(doc, 'em');
-            renderInlineInto(doc, em, text.slice(i + 1, closeIndex));
+            renderInlineInto(doc, em, text.slice(i + 1, closeIndex), depth + 1);
             parent.appendChild(em);
             i = closeIndex + 1;
             continue;
@@ -272,7 +277,7 @@ function matchListItem(line) {
   return null;
 }
 
-function parseListBlock(lines, startIndex, baseIndent, ordered) {
+function parseListBlock(lines, startIndex, baseIndent, ordered, depth = 0) {
   const items = [];
   let startNumber = 1;
   let i = startIndex;
@@ -306,7 +311,12 @@ function parseListBlock(lines, startIndex, baseIndent, ordered) {
         continue;
       }
       if (itemMatch.indent > baseIndent && items.length > 0) {
-        const sub = parseListBlock(lines, i, itemMatch.indent, itemMatch.ordered);
+        if (depth >= MAX_NESTING) {
+          items[items.length - 1].textLines.push(line.trim());
+          i += 1;
+          continue;
+        }
+        const sub = parseListBlock(lines, i, itemMatch.indent, itemMatch.ordered, depth + 1);
         items[items.length - 1].nested.push(sub.block);
         i = sub.nextIndex;
         continue;

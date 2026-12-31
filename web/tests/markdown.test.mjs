@@ -145,3 +145,19 @@ test('preserves single line breaks inside paragraphs and handles empty input', (
   assert.equal(p.querySelectorAll('br').length, 1);
   assert.equal(p.textContent, 'Order #1003Status: Placed');
 });
+
+test('deep inline nesting falls back to literal text without breaking history rendering', () => {
+  const depth = 4000;
+  const hostile = '['.repeat(depth) + 'Nested reply' + '](https://example.com)'.repeat(depth);
+  const root = renderMarkdown(makeDoc(), hostile);
+  assert.equal(root.querySelectorAll('a').length, 32);
+  assert.match(root.textContent, /Nested reply/);
+  assert.match(root.textContent, /\]\(https:\/\/example\.com\)/);
+});
+
+test('deep list nesting is bounded and preserves the remaining lines', () => {
+  const source = Array.from({ length: 80 }, (_, index) => `${'  '.repeat(index)}- Item ${index}`).join('\n');
+  const root = renderMarkdown(makeDoc(), source);
+  assert.equal(root.querySelectorAll('ul').length, 33);
+  assert.match(root.textContent, /Item 79/);
+});

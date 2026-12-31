@@ -638,12 +638,29 @@ test('status sanitizer hides internal tool and model jargon', () => {
 });
 
 test('reconcileRecoveredHistory classifies unchanged, partial and committed turns', () => {
-  assert.deepEqual(reconcileRecoveredHistory([], 0), { status: 'unchanged', newMessages: [] });
+  assert.deepEqual(reconcileRecoveredHistory([], [], 'Hi'), { status: 'unchanged', newMessages: [] });
   const userMsg = { id: 1, role: 'user', content: 'Hi' };
   const assistantMsg = { id: 2, role: 'assistant', content: 'Hello' };
-  assert.equal(reconcileRecoveredHistory([userMsg], 1).status, 'unchanged');
-  assert.equal(reconcileRecoveredHistory([userMsg], 0).status, 'partial');
-  assert.equal(reconcileRecoveredHistory([userMsg, assistantMsg], 0).status, 'committed');
+  assert.equal(reconcileRecoveredHistory([userMsg], [userMsg], 'Hi').status, 'unchanged');
+  assert.equal(reconcileRecoveredHistory([userMsg], [], 'Hi').status, 'partial');
+  assert.equal(reconcileRecoveredHistory([userMsg, assistantMsg], [], 'Hi').status, 'committed');
+});
+
+test('recovery rejects unrelated replies, concurrent turns and changed history prefixes', () => {
+  const user = { id: 1, role: 'user', content: 'Cancel order 1003' };
+  const assistant = { id: 2, role: 'assistant', content: 'Please confirm.' };
+  const unrelated = { id: 3, role: 'user', content: 'Explain delivery fees' };
+  const otherReply = { id: 4, role: 'assistant', content: 'The fee is Rs 40.' };
+  assert.equal(reconcileRecoveredHistory([unrelated, otherReply], [], user.content).status, 'uncertain');
+  assert.equal(reconcileRecoveredHistory([user, assistant, unrelated, otherReply], [], user.content).status, 'uncertain');
+  assert.equal(reconcileRecoveredHistory([assistant], [], user.content).status, 'uncertain');
+  assert.equal(reconcileRecoveredHistory([], [user, assistant], user.content).status, 'uncertain');
+  assert.equal(reconcileRecoveredHistory([unrelated, otherReply], [user, assistant], user.content).status, 'uncertain');
+  assert.equal(reconcileRecoveredHistory([{ ...user, id: 9 }, assistant], [user, assistant], user.content).status, 'uncertain');
+  // Locally rendered replies have no server IDs yet, but their text and roles must still match.
+  assert.equal(reconcileRecoveredHistory([user, assistant, unrelated, otherReply],
+    [{ role: user.role, content: user.content }, { role: assistant.role, content: assistant.content }],
+    unrelated.content).status, 'committed');
 });
 
 test('pages include exact sample questions, local assets and accessible live regions', async () => {

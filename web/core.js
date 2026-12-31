@@ -62,16 +62,33 @@ export function createSingleFlight() {
   };
 }
 
-export function reconcileRecoveredHistory(history, previousCount) {
-  if (!Array.isArray(history) || history.length <= previousCount) {
+export function reconcileRecoveredHistory(history, previousHistory, sentMessage) {
+  if (!Array.isArray(history) || history.length < previousHistory.length) {
+    return { status: 'uncertain', newMessages: [] };
+  }
+  const previousMatches = previousHistory.every((known, index) => {
+    const current = history[index];
+    return current?.role === known.role && current.content === known.content &&
+      (known.id === undefined || current.id === known.id);
+  });
+  if (!previousMatches) return { status: 'uncertain', newMessages: [] };
+  if (history.length === previousHistory.length) {
     return { status: 'unchanged', newMessages: [] };
   }
-  const newMessages = history.slice(previousCount);
-  const hasAssistantReply = newMessages.some((entry) => entry && entry.role === 'assistant');
-  if (hasAssistantReply) {
+  const newMessages = history.slice(previousHistory.length);
+  const [user, assistant] = newMessages;
+  const matchesRequest =
+    user?.role === 'user' &&
+    typeof sentMessage === 'string' &&
+    user.content === sentMessage;
+  if (!matchesRequest || newMessages.length > 2) {
+    return { status: 'uncertain', newMessages };
+  }
+  if (newMessages.length === 1) return { status: 'partial', newMessages };
+  if (assistant?.role === 'assistant') {
     return { status: 'committed', newMessages };
   }
-  return { status: 'partial', newMessages };
+  return { status: 'uncertain', newMessages };
 }
 
 const REFRESH_FAILED_MESSAGE = 'The lists could not be refreshed. Use Refresh lists to try again.';
