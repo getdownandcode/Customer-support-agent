@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "A local food delivery support demo with deterministic business rules"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi>=0.115,<1",
+    "fastapi>=0.121,<1",
     "uvicorn>=0.34,<1",
     "sqlalchemy>=2.0,<2.1",
     "psycopg[binary]>=3.2,<4",

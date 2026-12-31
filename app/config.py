@@ -11,9 +11,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite"
-    llm_base_url: str = "https://api.openai.com/v1"
+    llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     llm_api_key: SecretStr = SecretStr("")
-    llm_model: str = ""
+    llm_model: str = "gemini-helium"
     embedding_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     embedding_api_key: SecretStr = SecretStr("")
     embedding_model: str = "gemini-embedding-001"
