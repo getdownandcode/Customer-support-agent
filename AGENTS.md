@@ -1,0 +1,19 @@
+# Rules for coding agents
+
+## Read first
+docs/PRD.md, docs/ARCHITECTURE.md, docs/TASKS.md
+
+## Stack
+Python 3.12, FastAPI, SQLAlchemy 2, Postgres with pgvector, sentence-transformers, plain HTML/CSS/JS, pytest, Docker Compose.
+
+## Rules
+- No agent framework. Write the tool-calling loop yourself.
+- Business rules live in `app/services/`. The LLM never decides eligibility or amounts.
+- Every order lookup is scoped to the current customer.
+- Read LLM_BASE_URL, LLM_API_KEY and LLM_MODEL from env (OpenAI-compatible API). Never commit keys.
+- Tests use a fake LLM, so they run without a key.
+- Only edit the files your task owns. If an interface must change, report it instead of changing it.
+- Money is stored as integer rupees. Times are stored in UTC.
+
+## Done means
+Tests pass, `docker compose up` works, and you report what you built and what you skipped.
