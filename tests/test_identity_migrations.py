@@ -402,6 +402,18 @@ def test_alembic_cli_upgrades_isolated_postgres_schema_via_search_path():
     if not database_url:
         pytest.skip(PG_ONLY)
     with _raw_pg_schema() as (_target, schema, admin):
+        with admin.connect() as connection:
+            public_has_version = (
+                connection.execute(
+                    text("SELECT to_regclass('public.alembic_version')")
+                ).scalar_one()
+                is not None
+            )
+            public_version_before = (
+                connection.execute(text("SELECT version_num FROM public.alembic_version")).scalar()
+                if public_has_version
+                else None
+            )
         env = os.environ.copy()
         env["VERCEL"] = "0"
         env["DATABASE_URL"] = _with_search_path(database_url, schema)
@@ -415,12 +427,33 @@ def test_alembic_cli_upgrades_isolated_postgres_schema_via_search_path():
         )
         assert result.returncode == 0, result.stderr
         tables = set(inspect(admin).get_table_names(schema=schema))
-        assert {"alembic_version", "customers", "orders", "identities", "doc_chunks"} <= tables
+        assert {
+            "alembic_version",
+            "customers",
+            "orders",
+            "identities",
+            "auth_sessions",
+            "auth_login_states",
+            "doc_chunks",
+        } <= tables
         with admin.connect() as connection:
             version = connection.execute(
                 text(f'SELECT version_num FROM "{schema}".alembic_version')
             ).scalar_one()
-        assert version == "0002_identity_sequence"
+            public_has_version_after = (
+                connection.execute(
+                    text("SELECT to_regclass('public.alembic_version')")
+                ).scalar_one()
+                is not None
+            )
+            public_version_after = (
+                connection.execute(text("SELECT version_num FROM public.alembic_version")).scalar()
+                if public_has_version_after
+                else None
+            )
+        assert version == "0003_auth_sessions"
+        assert public_has_version_after == public_has_version
+        assert public_version_after == public_version_before
 
 
 def test_resolve_identity_creates_distinct_customer_and_reuses_mapping(session: Session):
@@ -704,6 +737,8 @@ def test_postgres_fresh_migration_via_injected_connection_is_idempotent():
             "messages",
             "doc_chunks",
             "identities",
+            "auth_sessions",
+            "auth_login_states",
         } <= tables
         with admin.connect() as connection:
             version = connection.execute(
@@ -712,7 +747,7 @@ def test_postgres_fresh_migration_via_injected_connection_is_idempotent():
             extension = connection.execute(
                 text("SELECT extname FROM pg_extension WHERE extname = 'vector'")
             ).scalar_one()
-        assert version == "0002_identity_sequence"
+        assert version == "0003_auth_sessions"
         assert extension == "vector"
 
 
@@ -732,7 +767,7 @@ def test_postgres_legacy_seeded_schema_adopts_and_preserves_data():
             version = connection.execute(
                 text(f'SELECT version_num FROM "{schema}".alembic_version')
             ).scalar_one()
-        assert version == "0002_identity_sequence"
+        assert version == "0003_auth_sessions"
         with Session(target) as session:
             assert [c.name for c in session.scalars(select(Customer).order_by(Customer.id))] == [
                 "Aarav",
@@ -771,7 +806,7 @@ def test_postgres_legacy_adoption_works_via_search_path_without_translate_map():
             version = connection.execute(
                 text(f'SELECT version_num FROM "{schema}".alembic_version')
             ).scalar_one()
-        assert version == "0002_identity_sequence"
+        assert version == "0003_auth_sessions"
         assert "identities" in inspect(admin).get_table_names(schema=schema)
 
 

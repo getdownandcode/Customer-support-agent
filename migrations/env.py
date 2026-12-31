@@ -5,6 +5,7 @@ mutable application ``Base.metadata`` here or in a revision file.
 """
 
 from alembic import context
+from sqlalchemy import text
 
 from app.db import create_app_engine
 
@@ -17,6 +18,10 @@ target_metadata = None
 def _run_with_connection(connection) -> None:
     mapping = connection.get_execution_options().get("schema_translate_map") or {}
     schema = mapping.get(None)
+    if schema is None and connection.dialect.name == "postgresql":
+        # When callers isolate via search_path instead of schema_translate_map,
+        # keep alembic_version in current_schema() rather than falling through to public.
+        schema = connection.execute(text("SELECT current_schema()")).scalar()
     options = {"connection": connection, "target_metadata": target_metadata}
     if schema is not None:
         # Alembic's version-table lookup uses table inspection rather than
@@ -35,7 +40,7 @@ def run_migrations_online() -> None:
         return
     engine = create_app_engine(force_null_pool=True)
     try:
-        with engine.connect() as connection:
+        with engine.begin() as connection:
             _run_with_connection(connection)
     finally:
         engine.dispose()

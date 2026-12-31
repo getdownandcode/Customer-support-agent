@@ -245,6 +245,8 @@ def _session_cookie(engine, *, issuer: str, subject: str, customer_id: int, staf
 
 
 def test_auth_me_contract_for_anonymous_local_demo_and_misconfigured(monkeypatch, engine, session):
+    monkeypatch.setattr(main, "get_engine", lambda: engine)
+
     def request_session():
         with Session(engine, expire_on_commit=False) as db, db.begin():
             yield db
@@ -291,7 +293,6 @@ def test_auth_me_contract_for_anonymous_local_demo_and_misconfigured(monkeypatch
     # LOCAL_DEMO_MODE=1 on Vercel fails closed everywhere except /health.
     monkeypatch.setenv("VERCEL", "1")
     get_settings.cache_clear()
-    monkeypatch.setattr(main, "get_engine", lambda: engine)
     with TestClient(app, base_url=BASE_URL) as client:
         assert client.get("/health").status_code == 200
         assert client.get("/api/auth/me").status_code == 503
