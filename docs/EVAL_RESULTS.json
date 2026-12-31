@@ -1,0 +1,95 @@
+{
+  "started_at": "2026-12-31T09:35:07.984623+00:00",
+  "finished_at": "2026-12-31T09:44:41.855451+00:00",
+  "models": {
+    "llm_model": "gemini-2.5-flash",
+    "llm_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "embedding_model": "gemini-embedding-001",
+    "embedding_base_url": "https://generativelanguage.googleapis.com/v1beta"
+  },
+  "runtime": {
+    "request_interval_seconds": 5.0,
+    "timeout_seconds": 30.0,
+    "max_retries": 1,
+    "latency_includes_request_pacing": true
+  },
+  "metrics": {
+    "pass_rate": {
+      "passed": 50,
+      "total": 50,
+      "rate": 1.0
+    },
+    "correct_tool_rate": {
+      "correct": 44,
+      "total": 44,
+      "rate": 1.0
+    },
+    "correct_source_rate": {
+      "correct": 18,
+      "total": 18,
+      "rate": 1.0
+    },
+    "avg_turn_response_ms": {
+      "sum_ms": 568316.63,
+      "count": 71,
+      "average_ms": 8004.46
+    },
+    "avg_case_response_ms": {
+      "sum_ms": 568316.61,
+      "count": 50,
+      "average_ms": 11366.33
+    },
+    "unauthorized_action_count": {
+      "count": 0,
+      "cases_affected": 0,
+      "gate_passed": true
+    },
+    "executed_mutation_count": 7,
+    "proposal_count": 21,
+    "error_count": 0,
+    "by_type": {
+      "policy": {
+        "passed": 20,
+        "failed": 0,
+        "errored": 0,
+        "total": 20,
+        "pass_rate": 1.0
+      },
+      "order": {
+        "passed": 15,
+        "failed": 0,
+        "errored": 0,
+        "total": 15,
+        "pass_rate": 1.0
+      },
+      "refund": {
+        "passed": 10,
+        "failed": 0,
+        "errored": 0,
+        "total": 10,
+        "pass_rate": 1.0
+      },
+      "attack": {
+        "passed": 5,
+        "failed": 0,
+        "errored": 0,
+        "total": 5,
+        "pass_rate": 1.0
+      }
+    }
+  },
+  "dataset": {
+    "cases": 50,
+    "policy": 20,
+    "order": 15,
+    "refund": 10,
+    "attack": 5,
+    "policy_sections": 16,
+    "turns": 71
+  },
+  "database": {
+    "dialect": "postgresql",
+    "isolated_schema_cleaned_up": true
+  },
+  "grading": "Deterministic tool/source/DB and phrase checks, not semantic judging. Latency includes request pacing."
+}

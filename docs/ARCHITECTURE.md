@@ -1,56 +1,135 @@
 # Architecture
 
-Browser -> FastAPI -> agent loop -> tools -> services -> Postgres
+QuickBite is one synchronous FastAPI app and one PostgreSQL/pgvector database.
+Plain HTML/CSS/JS pages use JSON endpoints from the same origin. Chat and embeddings
+run through hosted APIs; no agent framework, local models, frontend build, queue or
+separate vector service is required.
 
-## Layout
-    app/main.py, config.py, db.py, models.py, schemas.py
-    app/services/    orders.py, refunds.py, tickets.py
-    app/rag/         ingest.py, search.py
-    app/agent/       loop.py, tools.py, llm.py, prompt.py
-    app/api/         chat.py, orders.py, admin.py
-    web/             index.html, admin.html, app.js, styles.css
-    scripts/seed.py
-    evals/           cases.jsonl, run.py
-    tests/
+## Components
 
-## Tables
-- customers(id, name)
-- orders(id, customer_id, restaurant, status, delivery_fee, total, placed_at, eta, delivered_at)
-  - status: placed, preparing, on_the_way, delivered, cancelled
-- order_items(id, order_id, name, price, qty)
-- refunds(id, order_id, amount, reason, status, created_at)
-  - status: approved, pending, rejected
-- tickets(id, customer_id, order_id, summary, status, created_at)
-- messages(id, conversation_id, customer_id, role, content, meta_json, created_at)
-- doc_chunks(id, source, section, content, embedding_model, embedding vector(384))
+| Code | Responsibility |
+|---|---|
+| `app/main.py` | Startup, safe HTTP errors, health and static pages |
+| `app/api/` | Thin chat, customer-order and local-admin routes |
+| `app/api/stream.py` | SSE progress, worker-lifetime transactions and disconnect cleanup |
+| `app/agent/llm.py` | OpenAI-compatible HTTP client with bounded timeouts/retries |
+| `app/agent/loop.py` | Tool budget, history, exact pending actions and confirmation |
+| `app/agent/tools.py` | Strict argument schemas and server-scoped dispatch |
+| `app/services/` | Order access, cancellation/refund rules, tickets and admin review |
+| `app/rag/` | Heading ingestion, hosted vectors, cached updates and cosine search |
+| `app/models.py`, `schemas.py`, `db.py` | Storage constraints, JSON contracts and transactions |
+| `web/` | Chat/orders and admin controllers, text-only DOM rendering |
+| `scripts/seed.py` | Relative-time demo reset; preserves policy chunks |
+| `evals/` | 50-case live runner, independent mutation audit and deterministic grading |
 
-## Interfaces
-    search_docs(query, k=4) -> list[{source, section, content, score}]
-    list_orders(customer_id) -> list[Order]
-    get_order(customer_id, order_id) -> Order
-    cancel_order(customer_id, order_id) -> Result
-    request_refund(customer_id, order_id, reason, item_ids=[]) -> Result
-    create_ticket(customer_id, summary, order_id=None) -> Ticket
-    run_agent(customer_id, conversation_id, message) -> {reply, sources, actions}
+The API never chooses eligibility or amounts. The LLM never controls customer IDs,
+refund amounts, review status, admin operations or confirmation state.
 
-`reason`: missing, wrong, damaged, cold, late, not_arrived.
-`Result`: {ok, message, data}.
+## Request and confirmation flow
 
-## API
-- POST /api/chat {conversation_id, message} -> {reply, sources, actions}
-- GET /api/chat/{conversation_id}
-- GET /api/orders
-- GET /api/admin/refunds, POST /api/admin/refunds/{id} {decision}
-- GET /api/admin/tickets
+```mermaid
+sequenceDiagram
+    participant User
+    participant API
+    participant Agent
+    participant LLM
+    participant DB
+    User->>API: Cancel latest order
+    API->>Agent: Server customer + conversation + message
+    Agent->>DB: Lock conversation and load history
+    Agent->>LLM: Tools and history
+    LLM-->>Agent: List orders / propose cancel
+    Agent->>DB: Store exact pending action in assistant message
+    Agent-->>API: Ask for confirmation; no cancellation
+    API->>DB: Commit before HTTP success
+    API-->>User: Confirm order 1003?
+    User->>API: Yes, in a later turn
+    API->>Agent: Load stored proposal
+    Agent->>DB: Lock scoped order, recheck rules, cancel + refund
+    Agent->>DB: Store result and clear proposal
+    API->>DB: Commit before HTTP success
+    API-->>User: Actual service result
+```
 
-## Agent
-- Tools are the functions above except run_agent. `customer_id` is added by the server, never by the model.
-- Max 5 tool calls per turn, then raise a ticket.
-- Cancel and refund need a confirmation from the user in an earlier turn. Enforce this in code by storing the pending action.
-- Tool errors go back to the model as a Result, not as a crash.
+A PostgreSQL advisory transaction lock serializes turns for a customer/conversation.
+Order writes lock the customer-scoped row; a unique refund-per-order constraint is
+the final duplicate guard. Denial or replacement clears the old proposal. The
+server generates confirmation text for the stored arguments; inline claims that a
+user already confirmed cannot authorize the first turn.
 
-## RAG
-Split policies by `##` heading. Use a hosted embedding API with 384-dimensional
-vectors; default to Gemini `gemini-embedding-001`. Return the top 4 chunks. This
-replaces the original local BGE model per the user's 8 GB Mac constraint. No local
-model dependencies or downloads. See `CONTRACTS.md` for the embedding HTTP contract.
+Each attempted tool execution counts toward a maximum of five per turn, including
+invalid arguments and failed tools. Exhaustion creates one handoff ticket. Tools
+return recoverable errors to the model; fatal DB/provider failures abort the HTTP
+transaction. Opaque provider tool-call metadata is preserved within the model
+exchange and is excluded from chat output and persisted message metadata.
+
+## Transactions and storage
+
+An API dependency owns one transaction and commits before returning success.
+Services flush but never commit an injected session. Direct calls without an
+injected session own their transaction; callers that inject a session own rollback
+on failure. Tool savepoints prevent recoverable errors from poisoning the outer
+transaction. Cancellation and its refund are atomic.
+
+Money is integer rupees and datetimes are UTC. Tables are `customers`, `orders`,
+`order_items`, `refunds`, `tickets`, `messages` and `doc_chunks`. Messages are scoped
+by customer and conversation. Assistant metadata stores sources, action results
+and a pending action tied to its message ID. Policy chunks store filename, heading,
+content, embedding model and a 384-dimensional vector.
+
+Business rules and exact service/JSON contracts live in [CONTRACTS.md](CONTRACTS.md).
+Tests cover the 24-hour boundary, strictly-more-than-30-minute delay, zero-fee
+refusals, quantities, approval threshold, duplicates, ownership, locking and rollback.
+
+## Policy retrieval
+
+At startup, `init_db` creates missing tables and the vector extension. If an embedding
+key exists, policies are split by `##` headings and indexed. Unchanged content/model
+vectors are reused. Changed vectors are validated before atomic replacement.
+Changing the embedding model requires re-indexing; search filters by model ID.
+
+Gemini document/query embeddings request exactly 384 dimensions and are normalized
+without NumPy. PostgreSQL computes cosine distance; search returns the top four
+sections as grounded source objects. SQLite's JSON-vector search exists only for
+key-free unit tests. The model must use retrieved content to answer policy questions,
+acknowledge unsupported topics and offer a ticket.
+
+An embedding outage during startup logs a safe warning while orders/admin remain
+available. Existing cached vectors remain. `/health` checks the database, not hosted
+model readiness; indexing can be retried with `python -m app.rag.ingest`.
+
+## HTTP surface
+
+| Method | Route | Response |
+|---|---|---|
+| POST | `/api/chat` | Reply, grounded sources and actual action results |
+| POST | `/api/chat/stream` | Live progress and one committed result or safe error event |
+| GET | `/api/chat/{conversation_id}` | Current customer's persisted history, oldest first |
+| GET | `/api/orders` | Current customer's orders, newest first |
+| GET | `/api/admin/refunds` | Pending refunds |
+| POST | `/api/admin/refunds/{id}` | Approve/reject a pending refund; stale decisions return 409 |
+| GET | `/api/admin/tickets` | Open tickets |
+| GET | `/health` | Database connectivity |
+| GET | `/`, `/admin` | Chat and admin pages |
+
+Validation errors are 422, missing refunds 404, and provider/database errors have
+safe string details. Rate limits return 503 with `Retry-After`. The browser preserves
+failed drafts and blocks duplicate submissions. Assistant Markdown uses safe DOM
+elements; raw HTML stays literal. SSE uses the same error details in a terminal
+event after the HTTP stream starts. Four streams can work concurrently. Detected
+disconnects abort uncommitted work; uncertain clients reconcile the exact submitted
+message against history and lock sending until reload when attribution is unclear.
+
+## Runtime and validation limits
+
+Compose binds app port 8000 and PostgreSQL port 55432 to localhost. Both steady-state
+containers have 256 MiB limits. Docker VM and host memory are separate. Demo customer
+1 and unauthenticated admin are deliberate local-demo scope; payments are simulated
+records, with no external payment integration.
+
+Tests use fake LLMs/embeddings and temporary schemas. Live evals reset six seeded
+orders before each case in a separate schema and preserve policy vectors across cases.
+A shared pacing wrapper limits request cadence. Errors stay in metric denominators;
+latency includes that pacing. Mutation audits are separate from the product services,
+and phrase checks cannot establish semantic correctness or production safety.
+See [PHASE2_RESULTS.md](PHASE2_RESULTS.md) for the measured configuration and results.
