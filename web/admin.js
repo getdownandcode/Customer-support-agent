@@ -147,7 +147,7 @@ function renderRefund(refund) {
     attrs: { type: 'button', 'aria-label': `Approve refund #${refund.id}` },
   });
   const reject = createEl(document, 'button', {
-    className: 'button button--danger',
+    className: 'button button--destructive',
     text: 'Reject',
     attrs: { type: 'button', 'aria-label': `Reject refund #${refund.id}` },
   });

@@ -105,6 +105,17 @@ export function sourceView(source) {
   };
 }
 
+const INTERNAL_JARGON_PATTERN =
+  /\b(search_docs|list_orders|get_order|cancel_order|request_refund|create_ticket|run_agent|tool_call|tool_calls|function_call|pgvector|gemini|gpt-\d|claude|llm)\b/i;
+
+export function sanitizeStatusMessage(message) {
+  if (typeof message !== 'string') return 'Working on your request…';
+  const cleaned = message.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'Working on your request…';
+  if (INTERNAL_JARGON_PATTERN.test(cleaned)) return 'Working on your request…';
+  return cleaned;
+}
+
 export function messageView(message) {
   const role =
     message.role === 'assistant' ? 'assistant' : message.role === 'user' ? 'user' : 'other';

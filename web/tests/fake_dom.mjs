@@ -61,6 +61,10 @@ export class FakeElement {
       : null;
   }
 
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+
   addEventListener(type, listener) {
     const list = this.listeners.get(type) || [];
     list.push(listener);
@@ -98,10 +102,17 @@ export class FakeElement {
 
   querySelectorAll(selector) {
     const found = [];
+    const wantClass = selector.startsWith('.') ? selector.slice(1) : null;
+    const wantTag = wantClass ? null : selector.toUpperCase();
     const visit = (node) => {
       for (const child of node.children || []) {
         if (!(child instanceof FakeElement)) continue;
-        if (selector === 'button' && child.tagName === 'BUTTON') found.push(child);
+        if (wantClass) {
+          const classes = (child.className || '').split(/\s+/).filter(Boolean);
+          if (classes.includes(wantClass)) found.push(child);
+        } else if (child.tagName === wantTag) {
+          found.push(child);
+        }
         visit(child);
       }
     };
