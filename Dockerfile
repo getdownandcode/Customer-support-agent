@@ -10,6 +10,8 @@ ENV PYTHONUNBUFFERED=1 \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-cache
 RUN useradd --create-home quickbite
+COPY --chown=quickbite:quickbite alembic.ini ./
+COPY --chown=quickbite:quickbite migrations ./migrations
 COPY --chown=quickbite:quickbite app ./app
 COPY --chown=quickbite:quickbite scripts ./scripts
 COPY --chown=quickbite:quickbite docs ./docs

@@ -1,11 +1,40 @@
 import argparse
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.db import get_session_factory, init_db
-from app.models import Customer, Message, Order, OrderItem, OrderStatus, Refund, Ticket
+from app.models import Customer, Identity, Message, Order, OrderItem, OrderStatus, Refund, Ticket
+
+
+def _sync_customer_sequence(session: Session) -> None:
+    connection = session.connection()
+    if connection.dialect.name != "postgresql":
+        return
+    schema = (connection.get_execution_options().get("schema_translate_map") or {}).get(None)
+    preparer = connection.dialect.identifier_preparer
+    if schema is None:
+        table_ref = preparer.quote("customers")
+    else:
+        table_ref = f"{preparer.quote(schema)}.{preparer.quote('customers')}"
+    max_id = session.scalar(select(func.max(Customer.id)))
+    if max_id is None:
+        session.execute(
+            text(
+                "SELECT setval(CAST(pg_get_serial_sequence(:table_name, 'id') AS regclass), "
+                "1, false)"
+            ),
+            {"table_name": table_ref},
+        )
+    else:
+        session.execute(
+            text(
+                "SELECT setval(CAST(pg_get_serial_sequence(:table_name, 'id') AS regclass), "
+                ":value, true)"
+            ),
+            {"table_name": table_ref, "value": max_id},
+        )
 
 
 def seed_data(session: Session, *, now: datetime | None = None) -> None:
@@ -14,10 +43,11 @@ def seed_data(session: Session, *, now: datetime | None = None) -> None:
     if reference.tzinfo is None or reference.utcoffset() is None:
         raise ValueError("Seed time must include a timezone")
     reference = reference.astimezone(UTC)
-    for model in (Message, Ticket, Refund, OrderItem, Order, Customer):
+    for model in (Message, Ticket, Refund, OrderItem, Order, Identity, Customer):
         session.execute(delete(model))
     session.add_all([Customer(id=1, name="Aarav"), Customer(id=2, name="Meera")])
     session.flush()
+    _sync_customer_sequence(session)
 
     def order(
         order_id: int,

@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
@@ -61,6 +62,11 @@ class TicketStatus(StrEnum):
     CLOSED = "closed"
 
 
+class IdentityRole(StrEnum):
+    CUSTOMER = "customer"
+    STAFF = "staff"
+
+
 def enum_column(enum: type[StrEnum]) -> Enum:
     return Enum(enum, native_enum=False, create_constraint=True, values_callable=list)
 
@@ -74,6 +80,24 @@ class Customer(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
+
+
+class Identity(Base):
+    __tablename__ = "identities"
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="unique_identity_issuer_subject"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    issuer: Mapped[str] = mapped_column(String(255))
+    subject: Mapped[str] = mapped_column(String(255))
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), index=True)
+    role: Mapped[IdentityRole] = mapped_column(
+        enum_column(IdentityRole),
+        default=IdentityRole.CUSTOMER,
+        server_default=IdentityRole.CUSTOMER.value,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, server_default=func.now()
+    )
 
 
 class Order(Base):

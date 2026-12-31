@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.config import Settings, get_settings
-from app.models import Base
+from app.db import init_db
 from scripts.seed import seed_data
 
 
@@ -42,7 +42,7 @@ def engine() -> Iterator[Engine]:
             connection.execute(text(f'CREATE SCHEMA "{schema}"'))
         target = admin.execution_options(schema_translate_map={None: schema})
         try:
-            Base.metadata.create_all(target)
+            init_db(target)
             yield target
         finally:
             with admin.begin() as connection:
@@ -64,7 +64,7 @@ def engine() -> Iterator[Engine]:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.autocommit = autocommit
 
-    Base.metadata.create_all(target)
+    init_db(target)
     yield target
     target.dispose()
 

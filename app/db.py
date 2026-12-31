@@ -2,11 +2,15 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine, event, text
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Connection, Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
-from app.config import get_settings
+from app.config import PROJECT_ROOT, get_settings
+
+MIGRATIONS_DIR = PROJECT_ROOT / "migrations"
 
 
 @lru_cache
@@ -37,14 +41,32 @@ def get_session_factory() -> sessionmaker[Session]:
     return factory
 
 
-def init_db(engine: Engine | None = None) -> None:
-    from app.models import Base
+def _migration_config() -> Config:
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    return config
 
-    target = engine if engine is not None else get_engine()
-    if target.dialect.name == "postgresql":
-        with target.begin() as connection:
-            connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-    Base.metadata.create_all(target)
+
+def upgrade_database(target: Engine | Connection | None = None) -> None:
+    """Apply versioned migrations to an engine or an injected connection.
+
+    An Engine is upgraded inside one transaction; an injected connection belongs
+    to its caller, which may scope it to an isolated schema or transaction.
+    """
+    config = _migration_config()
+    if isinstance(target, Connection):
+        config.attributes["connection"] = target
+        command.upgrade(config, "head")
+        return
+    database_engine = target if target is not None else get_engine()
+    with database_engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+
+
+def init_db(engine: Engine | None = None) -> None:
+    """Explicit setup/migration entrypoint for local and hosted preparation."""
+    upgrade_database(engine)
 
 
 @contextmanager
