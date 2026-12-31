@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>QuickBite Admin · Local demo</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">QB</span>
+        <div class="brand__text">
+          <p class="brand__name">QuickBite</p>
+          <p class="brand__tagline">Admin</p>
+        </div>
+      </div>
+      <nav class="site-nav" aria-label="Primary">
+        <span class="demo-badge">Local demo</span>
+        <a class="nav-link" href="index.html">Chat</a>
+      </nav>
+    </header>
+
+    <main id="main" class="admin-layout">
+      <div class="admin-header">
+        <div>
+          <p class="eyebrow">Local admin demo</p>
+          <h1>Refund review</h1>
+          <p class="muted">
+            Approve or reject pending refunds and review open support tickets. Local demo
+            only, no sign-in.
+          </p>
+        </div>
+        <button id="refresh-lists" class="button button--quiet" type="button">Refresh lists</button>
+      </div>
+
+      <div id="admin-feedback" class="feedback feedback--success" role="status" aria-live="polite" hidden></div>
+      <div id="admin-error" class="feedback feedback--error" role="alert" hidden></div>
+
+      <div class="admin-grid">
+        <section class="panel" aria-labelledby="refunds-title">
+          <div class="panel__header">
+            <p class="eyebrow">Needs a decision</p>
+            <h2 id="refunds-title">Pending refunds</h2>
+          </div>
+          <p id="refunds-status" class="status-line" role="status" aria-live="polite"></p>
+          <div id="refunds-error" class="feedback feedback--error" role="alert" hidden>
+            <p id="refunds-error-message"></p>
+            <button id="refunds-retry" class="button button--quiet" type="button">Try again</button>
+          </div>
+          <div id="refunds-list" class="admin-list" aria-busy="true"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="tickets-title">
+          <div class="panel__header">
+            <p class="eyebrow">Human handoffs</p>
+            <h2 id="tickets-title">Open tickets</h2>
+          </div>
+          <p id="tickets-status" class="status-line" role="status" aria-live="polite"></p>
+          <div id="tickets-error" class="feedback feedback--error" role="alert" hidden>
+            <p id="tickets-error-message"></p>
+            <button id="tickets-retry" class="button button--quiet" type="button">Try again</button>
+          </div>
+          <div id="tickets-list" class="admin-list" aria-busy="true"></div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <p>Local demo · Decisions update the shared demo data</p>
+    </footer>
+
+    <script type="module" src="admin.js"></script>
+  </body>
+</html>
