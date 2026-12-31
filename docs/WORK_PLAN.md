@@ -11,7 +11,13 @@ Avoid running unnecessary browsers, model processes or duplicate full stacks.
 Start with at most two active workers at once if memory is tight, while retaining
 one dedicated worktree/subagent per task. Reuse the single database for isolated tests.
 
-## Worker allocation
+## Worker allocation (Phase 1 history)
+
+For Phase 2, the user retired DeepSeek/OpenCode from new work. Development workers
+use `antigravity/gemini-helium`; the user later also authorized GPT-6.1 Sol workers,
+used for SSE tests and independent reviews. Codex remains the orchestrator.
+The table below records the original Phase 1 allocation. These development models
+are separate from the app's hosted chat configuration.
 
 | Task | Provider / requested model | Owned files |
 |---|---|---|
