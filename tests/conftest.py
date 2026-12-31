@@ -17,8 +17,8 @@ from scripts.seed import seed_data
 def isolated_settings(monkeypatch):
     # A developer's .env or exported live keys must never turn a unit test live.
     monkeypatch.setitem(Settings.model_config, "env_file", None)
-    for name in ("LLM_API_KEY", "EMBEDDING_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

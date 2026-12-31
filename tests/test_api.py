@@ -11,7 +11,7 @@ from app import main
 from app.agent import loop, tools
 from app.agent.llm import LLMConfigurationError, LLMRequestError
 from app.db import get_session
-from app.models import Message, Order, OrderStatus, Refund, RefundStatus
+from app.models import Message, Order, OrderStatus, Refund, RefundStatus, Ticket
 from app.rag.ingest import EmbeddingError
 from app.schemas import Source
 
@@ -207,7 +207,12 @@ def test_model_failure_rolls_back_turn_and_returns_safe_error(
     client, monkeypatch, engine, error, status
 ):
     class BrokenLLM:
+        calls = 0
+
         def complete(self, messages, schemas):
+            self.calls += 1
+            if self.calls == 1:
+                return call("create_ticket", summary="Please help", order_id=1002)
             raise error
 
     monkeypatch.setattr(loop, "OpenAICompatibleClient", BrokenLLM)
@@ -216,6 +221,7 @@ def test_model_failure_rolls_back_turn_and_returns_safe_error(
     assert "private" not in response.text
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(Message)) == 0
+        assert db.scalar(select(func.count()).select_from(Ticket)) == 0
 
 
 def test_failed_commit_cannot_return_success(client, engine):

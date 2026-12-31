@@ -56,13 +56,15 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(LLMError)
     async def llm_error(_request: Request, error: LLMError):
+        logger.warning("Support chat unavailable (%s).", type(error).__name__)
         status = 503 if isinstance(error, LLMConfigurationError) else 502
         return JSONResponse(
             {"detail": "Support chat is temporarily unavailable. Please retry."}, status
         )
 
     @app.exception_handler(SQLAlchemyError)
-    async def database_error(_request: Request, _error: SQLAlchemyError):
+    async def database_error(_request: Request, error: SQLAlchemyError):
+        logger.warning("Support data unavailable (%s).", type(error).__name__)
         return JSONResponse(
             {"detail": "Support data is temporarily unavailable. Please retry."}, 503
         )
