@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app import main
 from app.agent import loop, tools
 from app.agent.llm import LLMConfigurationError, LLMRequestError
+from app.config import get_settings
 from app.db import get_session
 from app.models import Message, Order, OrderStatus, Refund, RefundStatus, Ticket
 from app.rag.ingest import EmbeddingError
@@ -39,6 +40,8 @@ def call(name, **arguments):
 
 @pytest.fixture
 def client(monkeypatch, engine, session) -> Iterator[TestClient]:
+    monkeypatch.setenv("LOCAL_DEMO_MODE", "1")
+    get_settings.cache_clear()
     monkeypatch.setattr(main, "get_engine", lambda: engine)
 
     def request_session():
@@ -250,21 +253,21 @@ def test_failed_commit_cannot_return_success(client, engine):
 
 
 @pytest.mark.parametrize(
-    "path,marker",
+    "path,marker,cache_control",
     [
-        ("/", "QuickBite"),
-        ("/index.html", "QuickBite"),
-        ("/admin", "QuickBite"),
-        ("/admin.html", "QuickBite"),
-        ("/app.js", "loadHistory"),
-        ("/styles.css", ":root"),
+        ("/", "QuickBite", "no-cache"),
+        ("/index.html", "QuickBite", "no-cache"),
+        ("/admin", "QuickBite", "no-store"),
+        ("/admin.html", "QuickBite", "no-store"),
+        ("/app.js", "loadHistory", "no-cache"),
+        ("/styles.css", ":root", "no-cache"),
     ],
 )
-def test_local_pages_and_assets_are_served(client, path, marker):
+def test_local_pages_and_assets_are_served(client, path, marker, cache_control):
     response = client.get(path)
     assert response.status_code == 200
     assert marker in response.text
-    assert response.headers["Cache-Control"] == "no-cache"
+    assert response.headers["Cache-Control"] == cache_control
 
 
 def test_startup_indexes_with_key_and_tolerates_embedding_outage(monkeypatch, engine, caplog):
