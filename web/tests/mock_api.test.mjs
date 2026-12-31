@@ -13,6 +13,7 @@ import {
 } from '../core.js';
 import { createEl, replaceChildren } from '../dom.js';
 import { actionView, formatRs, messageView, orderStatusLabel } from '../view-models.js';
+import { FakeDocument } from './fake_dom.mjs';
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -412,53 +413,7 @@ test('XSS payloads stay plain text in view models and DOM construction', () => {
   assert.equal(view.actions[0].message, hostile);
   assert.ok(view.actions[0].facts.includes(`Refund status: ${hostile}`));
 
-  class FakeText {
-    constructor(text) {
-      this.nodeType = 3;
-      this.textContent = text;
-    }
-  }
-  class FakeElement {
-    constructor(tag) {
-      this.tagName = tag.toUpperCase();
-      this.children = [];
-      this.attributes = {};
-      this.className = '';
-      this.ownText = '';
-      this._innerHTMLTouched = false;
-    }
-    set textContent(value) {
-      this.ownText = String(value);
-      this.children = [];
-    }
-    get textContent() {
-      return this.ownText + this.children.map((child) => child.textContent).join('');
-    }
-    set innerHTML(value) {
-      this._innerHTMLTouched = true;
-      throw new Error(`innerHTML must never be assigned: ${value}`);
-    }
-    appendChild(child) {
-      this.children.push(child);
-      return child;
-    }
-    replaceChildren(...next) {
-      this.children = [];
-      this.ownText = '';
-      for (const child of next) this.appendChild(child);
-    }
-    setAttribute(name, value) {
-      this.attributes[name] = value;
-    }
-  }
-  const doc = {
-    createElement(tag) {
-      return new FakeElement(tag);
-    },
-    createTextNode(text) {
-      return new FakeText(text);
-    },
-  };
+  const doc = new FakeDocument();
 
   const node = createEl(doc, 'p', { className: 'message__body', text: hostile });
   assert.equal(node.textContent, hostile);
@@ -565,8 +520,10 @@ test('admin decision errors check non-2xx responses and malformed results', asyn
 
 test('refund decision flow refreshes lists and surfaces server outcomes', async () => {
   let refreshCalls = 0;
+  let refreshResult = true;
   const refresh = async () => {
     refreshCalls += 1;
+    return refreshResult;
   };
 
   const success = await submitRefundDecision({
@@ -577,6 +534,8 @@ test('refund decision flow refreshes lists and surfaces server outcomes', async 
   });
   assert.equal(success.ok, true);
   assert.equal(success.message, 'Refund #12 approved.');
+  assert.equal(success.refreshed, true);
+  assert.equal(success.refreshFailed, false);
   assert.equal(refreshCalls, 1);
 
   const rejectedResult = {
@@ -592,6 +551,7 @@ test('refund decision flow refreshes lists and surfaces server outcomes', async 
   });
   assert.equal(failure.ok, false);
   assert.equal(failure.message, 'Only pending refunds can be reviewed.');
+  assert.equal(failure.refreshed, true);
   assert.equal(refreshCalls, 2);
 
   let receivedDecision = null;
@@ -610,9 +570,62 @@ test('refund decision flow refreshes lists and surfaces server outcomes', async 
   assert.equal(receivedDecision, 'rejected');
   assert.equal(stale.ok, false);
   assert.equal(stale.stale, true);
+  assert.equal(stale.refreshed, true);
   assert.match(stale.message, /Refund has already been reviewed/);
-  assert.match(stale.message, /already been reviewed, so the list was refreshed/);
+  assert.match(stale.message, /already been reviewed, and the lists were refreshed/);
   assert.equal(refreshCalls, 3);
+
+  // A refresh reporting false (or undefined) must not be treated as refreshed.
+  refreshResult = false;
+  const failedRefresh = await submitRefundDecision({
+    api: { decideRefund: async () => sampleResult },
+    refundId: 7,
+    decision: 'approved',
+    refresh,
+  });
+  assert.equal(failedRefresh.ok, true);
+  assert.equal(failedRefresh.message, 'Refund #12 approved.');
+  assert.equal(failedRefresh.refreshed, false);
+  assert.equal(failedRefresh.refreshFailed, true);
+  assert.match(failedRefresh.refreshMessage, /could not be refreshed\. Use Refresh lists/);
+
+  const staleFailedRefresh = await submitRefundDecision({
+    api: {
+      decideRefund: async () => {
+        throw new ApiError('Refund has already been reviewed', { status: 409 });
+      },
+    },
+    refundId: 9,
+    decision: 'rejected',
+    refresh,
+  });
+  assert.equal(staleFailedRefresh.ok, false);
+  assert.equal(staleFailedRefresh.stale, true);
+  assert.equal(staleFailedRefresh.refreshed, false);
+  assert.equal(staleFailedRefresh.refreshFailed, true);
+  assert.doesNotMatch(staleFailedRefresh.message, /lists were refreshed/);
+  assert.match(staleFailedRefresh.message, /could not be refreshed\. Use Refresh lists/);
+
+  const throwingRefresh = await submitRefundDecision({
+    api: { decideRefund: async () => sampleResult },
+    refundId: 7,
+    decision: 'approved',
+    refresh: async () => {
+      throw new Error('offline');
+    },
+  });
+  assert.equal(throwingRefresh.ok, true);
+  assert.equal(throwingRefresh.refreshed, false);
+  assert.equal(throwingRefresh.refreshFailed, true);
+
+  const undefinedRefresh = await submitRefundDecision({
+    api: { decideRefund: async () => sampleResult },
+    refundId: 7,
+    decision: 'approved',
+    refresh: async () => undefined,
+  });
+  assert.equal(undefinedRefresh.refreshed, false);
+  assert.equal(undefinedRefresh.refreshFailed, true);
 });
 
 test('pages include exact sample questions, local assets and accessible live regions', async () => {

@@ -62,47 +62,62 @@ export function createSingleFlight() {
   };
 }
 
+const REFRESH_FAILED_MESSAGE = 'The lists could not be refreshed. Use Refresh lists to try again.';
+
+async function refreshSucceeded(refresh) {
+  try {
+    return (await refresh()) === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function submitRefundDecision({ api, refundId, decision, refresh }) {
   let result;
   try {
     result = await api.decideRefund(refundId, decision);
   } catch (error) {
-    let refreshed = true;
-    try {
-      await refresh();
-    } catch {
-      refreshed = false;
-    }
+    const refreshed = await refreshSucceeded(refresh);
     const detail = error instanceof Error ? error.message : 'Unknown error';
-    const stale = error && (error.status === 404 || error.status === 409);
-    const suffix = stale ? ' The refund may have already been reviewed, so the list was refreshed.' : '';
+    const stale = Boolean(error && (error.status === 404 || error.status === 409));
+    const notes = [];
+    if (stale) {
+      notes.push(
+        refreshed
+          ? 'The refund may have already been reviewed, and the lists were refreshed.'
+          : 'The refund may have already been reviewed.'
+      );
+    }
+    if (!refreshed) notes.push(REFRESH_FAILED_MESSAGE);
     return {
       ok: false,
       stale,
       refreshed,
-      message: `Could not update refund #${refundId}: ${detail}${suffix}`,
+      refreshFailed: !refreshed,
+      message: `Could not update refund #${refundId}: ${detail}${notes.length ? ` ${notes.join(' ')}` : ''}`,
     };
   }
 
-  let refreshed = true;
-  try {
-    await refresh();
-  } catch {
-    refreshed = false;
-  }
-
+  const refreshed = await refreshSucceeded(refresh);
+  const refreshFailed = !refreshed;
+  const refreshMessage = refreshFailed ? REFRESH_FAILED_MESSAGE : '';
   if (!result.ok) {
+    const base = result.message || `Refund #${refundId} was not updated.`;
     return {
       ok: false,
       stale: false,
       refreshed,
-      message: result.message || `Refund #${refundId} was not updated.`,
+      refreshFailed,
+      refreshMessage,
+      message: refreshFailed ? `${base} ${REFRESH_FAILED_MESSAGE}` : base,
     };
   }
   return {
     ok: true,
     stale: false,
     refreshed,
+    refreshFailed,
+    refreshMessage,
     message: result.message || `Refund #${refundId} updated.`,
   };
 }

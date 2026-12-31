@@ -31,7 +31,6 @@ let refunds = [];
 let tickets = [];
 let refundsRequest = 0;
 let ticketsRequest = 0;
-let decisionBusy = false;
 let refundsLoading = false;
 
 function errorText(error) {
@@ -39,11 +38,15 @@ function errorText(error) {
   return 'Something went wrong. Please try again.';
 }
 
-function showSuccess(message) {
+function showSuccess(message, refreshWarning = '') {
   adminError.hidden = true;
   adminError.textContent = '';
   feedback.textContent = message;
   feedback.hidden = false;
+  if (refreshWarning) {
+    adminError.textContent = refreshWarning;
+    adminError.hidden = false;
+  }
 }
 
 function showAdminError(message) {
@@ -61,21 +64,17 @@ function clearFeedback() {
 }
 
 function updateControls() {
-  const locked = decisionBusy || refundsLoading;
+  const locked = decisionGate.busy || refundsLoading;
   for (const button of refundsList.querySelectorAll('button')) {
     button.disabled = locked;
   }
-  refreshLists.disabled = decisionBusy;
+  refreshLists.disabled = decisionGate.busy;
 }
 
 async function decide(refundId, decision) {
-  if (decisionBusy) return;
-  decisionBusy = true;
+  if (decisionGate.busy) return;
   clearFeedback();
-  updateControls();
-  refundsList.setAttribute('aria-busy', 'true');
-
-  const outcome = await decisionGate.run(async () => {
+  const outcomePromise = decisionGate.run(async () => {
     const verb = decision === 'approved' ? 'Approving' : 'Rejecting';
     refundsStatus.textContent = `${verb} refund #${refundId}…`;
     return submitRefundDecision({
@@ -85,8 +84,10 @@ async function decide(refundId, decision) {
       refresh: refreshAdminLists,
     });
   });
+  updateControls();
+  refundsList.setAttribute('aria-busy', 'true');
 
-  decisionBusy = false;
+  const outcome = await outcomePromise;
   refundsList.setAttribute('aria-busy', 'false');
   updateControls();
   if (!outcome.ran) return;
@@ -96,7 +97,10 @@ async function decide(refundId, decision) {
     return;
   }
   if (outcome.value.ok) {
-    showSuccess(outcome.value.message);
+    showSuccess(
+      outcome.value.message,
+      outcome.value.refreshFailed ? outcome.value.refreshMessage : ''
+    );
   } else {
     showAdminError(outcome.value.message);
   }
@@ -184,19 +188,22 @@ async function loadRefunds() {
   ]);
   updateControls();
 
+  let outcome = { ok: false };
   try {
     const fresh = await api.listPendingRefunds();
-    if (requestId !== refundsRequest) return;
+    if (requestId !== refundsRequest) return { ok: false, superseded: true };
     refunds = fresh;
     renderRefunds();
     refundsStatus.textContent = '';
+    outcome = { ok: true };
   } catch (error) {
-    if (requestId !== refundsRequest) return;
+    if (requestId !== refundsRequest) return { ok: false, superseded: true };
     refunds = [];
     replaceChildren(document, refundsList, []);
     refundsErrorMessage.textContent = errorText(error);
     refundsError.hidden = false;
     refundsStatus.textContent = '';
+    outcome = { ok: false, error: errorText(error) };
   } finally {
     if (requestId === refundsRequest) {
       refundsLoading = false;
@@ -204,6 +211,7 @@ async function loadRefunds() {
       updateControls();
     }
   }
+  return outcome;
 }
 
 function renderTicket(ticket) {
@@ -261,31 +269,37 @@ async function loadTickets() {
     createEl(document, 'p', { className: 'placeholder', text: 'Loading open tickets…' }),
   ]);
 
+  let outcome = { ok: false };
   try {
     const fresh = await api.listOpenTickets();
-    if (requestId !== ticketsRequest) return;
+    if (requestId !== ticketsRequest) return { ok: false, superseded: true };
     tickets = fresh;
     renderTickets();
     ticketsStatus.textContent = '';
+    outcome = { ok: true };
   } catch (error) {
-    if (requestId !== ticketsRequest) return;
+    if (requestId !== ticketsRequest) return { ok: false, superseded: true };
     tickets = [];
     replaceChildren(document, ticketsList, []);
     ticketsErrorMessage.textContent = errorText(error);
     ticketsError.hidden = false;
     ticketsStatus.textContent = '';
+    outcome = { ok: false, error: errorText(error) };
   } finally {
     if (requestId === ticketsRequest) {
       ticketsList.setAttribute('aria-busy', 'false');
     }
   }
+  return outcome;
 }
 
 async function refreshAdminLists() {
-  await Promise.all([loadRefunds(), loadTickets()]);
+  const [refundsOutcome, ticketsOutcome] = await Promise.all([loadRefunds(), loadTickets()]);
+  return refundsOutcome.ok === true && ticketsOutcome.ok === true;
 }
 
 refreshLists.addEventListener('click', () => {
+  clearFeedback();
   void refreshAdminLists();
 });
 refundsRetry.addEventListener('click', () => {

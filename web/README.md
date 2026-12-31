@@ -34,7 +34,10 @@ npm test
 The suite mocks `fetch` and `localStorage` to check success, history, empty, error
 and malformed-response flows, stable conversation IDs, duplicate submission
 prevention, source/action rendering from API data, XSS-safe DOM/text handling and
-admin approve/reject payloads.
+admin approve/reject payloads. Controller checks import the real `app.js` and
+`admin.js` against a lightweight shared fake DOM (`tests/fake_dom.mjs`) to exercise
+history load, blocked storage, duplicate submits, draft retry, action rendering,
+admin disabled controls, stale reviews and failed-refresh recovery.
 
 ## Local demo serving
 

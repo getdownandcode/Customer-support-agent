@@ -8,8 +8,16 @@ import {
   orderStatusLabel,
 } from './view-models.js';
 
+function getLocalStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 const api = createApi((...args) => window.fetch(...args));
-const conversationId = getOrCreateConversationId(window.localStorage);
+const conversationId = getOrCreateConversationId(getLocalStorage());
 const preferences = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const sendGate = createSingleFlight();
 
@@ -204,8 +212,6 @@ async function handleSubmit(event) {
       if (response.actions.some((action) => action.result.ok)) {
         void loadOrders({ refreshing: true });
       }
-    } catch (error) {
-      throw error;
     } finally {
       setComposerEnabled(historyReady);
     }
