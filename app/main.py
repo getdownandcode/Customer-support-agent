@@ -10,8 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from app.agent.llm import LLMConfigurationError, LLMError, LLMRequestError
+from app.agent.llm import LLMError
 from app.api import admin, chat, orders
+from app.api.errors import public_error
 from app.config import PROJECT_ROOT, get_settings
 from app.db import get_engine, init_db
 from app.rag.ingest import EmbeddingError, ingest_policies
@@ -55,26 +56,12 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": str(error.detail)}, error.status_code, headers=error.headers)
 
     @app.exception_handler(LLMError)
-    async def llm_error(_request: Request, error: LLMError):
-        logger.warning("Support chat unavailable (%s).", type(error).__name__)
-        if isinstance(error, LLMRequestError) and error.status_code == 429:
-            seconds = error.retry_after if error.retry_after is not None else 30
-            return JSONResponse(
-                {"detail": f"Support chat is busy. Please retry in {seconds} seconds."},
-                503,
-                headers={"Retry-After": str(seconds)},
-            )
-        status = 503 if isinstance(error, LLMConfigurationError) else 502
-        return JSONResponse(
-            {"detail": "Support chat is temporarily unavailable. Please retry."}, status
-        )
-
     @app.exception_handler(SQLAlchemyError)
-    async def database_error(_request: Request, error: SQLAlchemyError):
-        logger.warning("Support data unavailable (%s).", type(error).__name__)
-        return JSONResponse(
-            {"detail": "Support data is temporarily unavailable. Please retry."}, 503
-        )
+    async def service_error(_request: Request, error: Exception):
+        logger.warning("Support unavailable (%s).", type(error).__name__)
+        status, detail, retry_after = public_error(error)
+        headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+        return JSONResponse({"detail": detail}, status, headers=headers)
 
     app.add_api_route("/health", health, methods=["GET"])
     app.include_router(chat.router)

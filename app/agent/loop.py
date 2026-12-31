@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select, text
@@ -463,12 +464,15 @@ def run_agent(
     *,
     session: Session | None = None,
     llm: LLMClient | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> ChatResponse:
     """Persist turns and pending confirmations; execute at most 5 tools per turn."""
     cleaned_conversation, cleaned_message = _validate_inputs(customer_id, conversation_id, message)
     max_calls = min(get_settings().max_tool_calls, MAX_TOOL_CALLS_CAP)
+    notify = progress or (lambda _message: None)
 
     with session_scope(session) as db:
+        notify("Opening your conversation…")
         _acquire_conversation_lock(db, customer_id, cleaned_conversation)
         history = list(
             db.scalars(
@@ -495,6 +499,7 @@ def run_agent(
         # Resolve explicit confirmation or denial deterministically with no extra LLM call.
         if active_pending is not None and active_pending.proposed_at_message_id < user_msg.id:
             if is_explicit_confirmation(cleaned_message):
+                notify("Checking your confirmed request…")
                 validated, validation_err = validate_tool_arguments(
                     active_pending.tool, active_pending.arguments
                 )
@@ -514,6 +519,7 @@ def run_agent(
                     )
                     return ChatResponse(reply=result.message, sources=[], actions=[action])
             elif is_explicit_denial(cleaned_message):
+                notify("Updating your conversation…")
                 description = _describe_pending_action(
                     active_pending.tool, active_pending.arguments
                 )
@@ -547,6 +553,7 @@ def run_agent(
         llm_client = llm if llm is not None else OpenAICompatibleClient()
 
         while True:
+            notify("Preparing your reply…")
             assistant_response = llm_client.complete(llm_messages, TOOL_SCHEMAS)
             raw_tool_calls = assistant_response.get("tool_calls") or []
             if not isinstance(raw_tool_calls, list):
@@ -575,6 +582,17 @@ def run_agent(
                     exhausted = True
                     break
                 attempted_calls += 1
+                name = normalized["function"]["name"]
+                notify(
+                    {
+                        "search_docs": "Checking our support policies…",
+                        "list_orders": "Checking your orders…",
+                        "get_order": "Checking your orders…",
+                        "cancel_order": "Preparing a confirmation…",
+                        "request_refund": "Preparing a confirmation…",
+                        "create_ticket": "Preparing a support ticket…",
+                    }.get(name, "Reviewing your request…")
+                )
                 result, new_sources, action, proposed_pending = _process_tool_call(
                     call,
                     customer_id=customer_id,

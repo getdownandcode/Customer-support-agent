@@ -107,3 +107,24 @@ to the orchestrator instead of editing files outside their ownership.
   duplicate submissions, refreshes orders after actions, and implements loading/error states.
 - UI uses plain HTML/CSS/JS with local assets. Add a runnable mock API check under
   `web/` without requiring real backend endpoints. Do not edit backend files.
+
+## Streaming chat (Phase 2)
+
+- `POST /api/chat/stream` accepts the same `ChatRequest` as `/api/chat`. The JSON
+  endpoint remains available. The response is `text/event-stream` with no buffering.
+- `status` events contain `{message: string}`: fixed, user-facing progress emitted
+  as the agent works. Comments are keep-alive heartbeats, not answer text.
+- One terminal `result` event contains the exact `ChatResponse`, emitted only after
+  the worker's transaction commits. No uncommitted success or action is displayed.
+- One terminal `error` event contains `{detail: string, status: number}` and optional
+  `retry_after`. Once streaming starts, the HTTP status is 200; clients must handle
+  the error event. Request validation still returns normal HTTP 422 JSON.
+- SSE owns its session for the worker lifetime. A detected disconnect aborts work
+  before commit. Commit can win a disconnect race and lose the result frame, so
+  clients reconcile history rather than automatically resubmitting an action.
+- Four streams can work concurrently. Status queues are bounded by the agent's
+  five-tool budget. The optional `run_agent(..., progress=callback)` keyword leaves
+  existing callers unchanged. Progress messages never authorize an action.
+- Streaming is live operational progress with a final committed answer, not raw
+  model tokens or a simulated typing animation. Assistant formatting uses safe DOM
+  elements; HTML from messages must never execute.
