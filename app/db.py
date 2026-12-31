@@ -13,8 +13,7 @@ from app.config import PROJECT_ROOT, get_settings
 MIGRATIONS_DIR = PROJECT_ROOT / "migrations"
 
 
-@lru_cache
-def get_engine() -> Engine:
+def create_app_engine(*, force_null_pool: bool = False) -> Engine:
     settings = get_settings()
     if settings.vercel:
         # The managed provider pools connections; warm functions retain no idle sockets.
@@ -24,7 +23,14 @@ def get_engine() -> Engine:
             poolclass=NullPool,
             connect_args={"connect_timeout": 5, "prepare_threshold": None},
         )
+    if force_null_pool:
+        return create_engine(settings.database_url, pool_pre_ping=True, poolclass=NullPool)
     return create_engine(settings.database_url, pool_pre_ping=True)
+
+
+@lru_cache
+def get_engine() -> Engine:
+    return create_app_engine()
 
 
 @lru_cache

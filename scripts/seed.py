@@ -1,7 +1,7 @@
 import argparse
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.db import get_session_factory, init_db
@@ -13,27 +13,52 @@ def _sync_customer_sequence(session: Session) -> None:
     if connection.dialect.name != "postgresql":
         return
     schema = (connection.get_execution_options().get("schema_translate_map") or {}).get(None)
-    preparer = connection.dialect.identifier_preparer
     if schema is None:
-        table_ref = preparer.quote("customers")
-    else:
-        table_ref = f"{preparer.quote(schema)}.{preparer.quote('customers')}"
-    max_id = session.scalar(select(func.max(Customer.id)))
-    if max_id is None:
-        session.execute(
-            text(
-                "SELECT setval(CAST(pg_get_serial_sequence(:table_name, 'id') AS regclass), "
-                "1, false)"
-            ),
-            {"table_name": table_ref},
+        schema = connection.execute(text("SELECT current_schema()")).scalar_one()
+        if schema is None:
+            raise RuntimeError(
+                "Refusing to synchronize customer sequence: PostgreSQL search_path has no active "
+                "schema."
+            )
+    preparer = connection.dialect.identifier_preparer
+    table_ref = f"{preparer.quote(schema)}.{preparer.quote('customers')}"
+    # Serialize against concurrent inserts/updates/deletes before inspecting MAX(id)
+    # and sequence state so allocated IDs can never collide with new rows.
+    connection.execute(text(f"LOCK TABLE {table_ref} IN SHARE ROW EXCLUSIVE MODE"))
+    sequence = connection.execute(
+        text("SELECT pg_get_serial_sequence(:table_name, 'id')"),
+        {"table_name": table_ref},
+    ).scalar_one()
+    if sequence is None:
+        raise RuntimeError(
+            "Refusing to guess customer ID allocation: customers.id has no owned sequence."
         )
-    else:
-        session.execute(
-            text(
-                "SELECT setval(CAST(pg_get_serial_sequence(:table_name, 'id') AS regclass), "
-                ":value, true)"
-            ),
-            {"table_name": table_ref, "value": max_id},
+    seq_schema, seq_name = connection.execute(
+        text(
+            "SELECT n.nspname, c.relname "
+            "FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.oid = CAST(:sequence AS regclass)"
+        ),
+        {"sequence": sequence},
+    ).one()
+    seq_ref = f"{preparer.quote(seq_schema)}.{preparer.quote(seq_name)}"
+    last_value, is_called = connection.execute(
+        text(f"SELECT last_value, is_called FROM {seq_ref}")
+    ).one()
+    next_value = last_value if not is_called else last_value + 1
+    max_id = connection.execute(text(f"SELECT MAX(id) FROM {table_ref}")).scalar_one()
+    # Advance forward only; never rewind a sequence that is already ahead.
+    if max_id is None or max_id < 1:
+        if next_value < 1:
+            connection.execute(
+                text("SELECT setval(CAST(:sequence AS regclass), 1, false)"),
+                {"sequence": sequence},
+            )
+    elif next_value <= max_id:
+        connection.execute(
+            text("SELECT setval(CAST(:sequence AS regclass), :value, true)"),
+            {"sequence": sequence, "value": max_id},
         )
 
 

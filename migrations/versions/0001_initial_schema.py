@@ -5,6 +5,8 @@ Revises:
 Create Date: 2026-12-31
 """
 
+import re
+
 from alembic import op
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -156,9 +158,123 @@ class LegacySchemaError(RuntimeError):
     """The existing database does not match the supported baseline schema."""
 
 
-def _translated_schema(bind: Connection) -> str | None:
+# Frozen check constraint definitions matching the pre-Alembic baseline DDL.
+_EXPECTED_CHECKS: dict[str, dict[str, tuple]] = {
+    "orders": {
+        "order_delivery_fee_nonnegative": ("cmp", "delivery_fee", ">=", "0"),
+        "order_total_nonnegative": ("cmp", "total", ">=", "0"),
+        "orderstatus": (
+            "enum",
+            "status",
+            ("placed", "preparing", "on_the_way", "delivered", "cancelled"),
+        ),
+    },
+    "order_items": {
+        "item_price_nonnegative": ("cmp", "price", ">=", "0"),
+        "item_qty_positive": ("cmp", "qty", ">", "0"),
+    },
+    "refunds": {
+        "refund_amount_nonnegative": ("cmp", "amount", ">=", "0"),
+        "refundstatus": ("enum", "status", ("approved", "pending", "rejected")),
+    },
+    "tickets": {
+        "ticketstatus": ("enum", "status", ("open", "closed")),
+    },
+}
+
+_SQL_ENUM_ITEM = re.compile(r"^'([a-z_]+)'$")
+_PG_ENUM_ITEM = re.compile(r"^'([a-z_]+)'(?:::(?:character varying|text))?$", re.IGNORECASE)
+
+
+def _effective_schema(bind: Connection) -> str | None:
     mapping = bind.get_execution_options().get("schema_translate_map") or {}
-    return mapping.get(None)
+    schema = mapping.get(None)
+    if schema is not None:
+        return schema
+    if bind.dialect.name == "postgresql":
+        current = bind.execute(text("SELECT current_schema()")).scalar_one()
+        if current is None:
+            raise LegacySchemaError(
+                "Refusing to stamp legacy schema: PostgreSQL search_path has no active schema."
+            )
+        return current
+    return None
+
+
+def _unwrap_outer_parens(expr: str) -> str:
+    expr = expr.strip()
+    while len(expr) >= 2 and expr[0] == "(" and expr[-1] == ")":
+        depth = 0
+        wraps_all = True
+        for index, char in enumerate(expr):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(expr) - 1:
+                    wraps_all = False
+                    break
+        if not wraps_all or depth != 0:
+            break
+        expr = expr[1:-1].strip()
+    return expr
+
+
+def _parse_enum_literals(raw_items: str, pattern: re.Pattern[str]) -> tuple[str, ...] | None:
+    values: list[str] = []
+    for part in raw_items.split(","):
+        match = pattern.fullmatch(part.strip())
+        if match is None:
+            return None
+        values.append(match.group(1))
+    return tuple(values)
+
+
+def _check_expression_matches(sqltext: str | None, spec: tuple) -> bool:
+    if not isinstance(sqltext, str):
+        return False
+    normalized = _unwrap_outer_parens(" ".join(sqltext.split()))
+    kind = spec[0]
+    if kind == "cmp":
+        _, column, op, value = spec
+        pattern = rf"{re.escape(column)}\s*{re.escape(op)}\s*{re.escape(value)}"
+        return re.fullmatch(pattern, normalized) is not None
+    if kind == "enum":
+        _, column, allowed = spec
+        sql_in = re.fullmatch(
+            rf"{re.escape(column)}\s+IN\s*\(([^()]+)\)",
+            normalized,
+            flags=re.IGNORECASE,
+        )
+        if sql_in is not None:
+            parsed = _parse_enum_literals(sql_in.group(1), _SQL_ENUM_ITEM)
+            return (
+                parsed is not None and len(parsed) == len(allowed) and set(parsed) == set(allowed)
+            )
+        pg_any = re.fullmatch(
+            rf"(?:{re.escape(column)}|\({re.escape(column)}\))::text\s*=\s*ANY\s*\(\s*"
+            rf"(?:ARRAY\[([^\[\]()]+)\]|\(ARRAY\[([^\[\]()]+)\]\))\s*::text\[\]\s*\)",
+            normalized,
+            flags=re.IGNORECASE,
+        )
+        if pg_any is not None:
+            raw_items = pg_any.group(1) if pg_any.group(1) is not None else pg_any.group(2)
+            parsed = _parse_enum_literals(raw_items, _PG_ENUM_ITEM)
+            return (
+                parsed is not None and len(parsed) == len(allowed) and set(parsed) == set(allowed)
+            )
+    return False
+
+
+def _index_has_extras(index: dict) -> bool:
+    options = index.get("dialect_options") or {}
+    return bool(
+        options.get("postgresql_where")
+        or index.get("include_columns")
+        or options.get("postgresql_include")
+        or index.get("expressions")
+        or any(column is None for column in index["column_names"])
+    )
 
 
 def _type_signature(value: object) -> str:
@@ -213,58 +329,117 @@ def _validate_legacy(bind: Connection, schema: str | None) -> None:
             raise LegacySchemaError(
                 f"Refusing to stamp incompatible legacy primary key on {table.name}."
             )
+        expected_referred_schema = schema if bind.dialect.name == "postgresql" else None
         expected_fks = {
-            (column.name, fk.column.table.name, fk.column.name)
-            for column in table.columns
-            for fk in column.foreign_keys
-        }
-        actual_fks = {
             (
-                foreign_key["constrained_columns"][0],
-                foreign_key["referred_table"],
-                foreign_key["referred_columns"][0],
+                tuple(element.parent.name for element in fk.elements),
+                expected_referred_schema,
+                fk.elements[0].column.table.name,
+                tuple(element.column.name for element in fk.elements),
             )
-            for foreign_key in inspector.get_foreign_keys(table.name, schema=schema)
+            for fk in table.foreign_key_constraints
         }
+        actual_fks = set()
+        for foreign_key in inspector.get_foreign_keys(table.name, schema=schema):
+            if foreign_key.get("options"):
+                raise LegacySchemaError(
+                    f"Refusing to stamp incompatible legacy foreign key options on {table.name}."
+                )
+            actual_fks.add(
+                (
+                    tuple(foreign_key["constrained_columns"]),
+                    foreign_key.get("referred_schema"),
+                    foreign_key["referred_table"],
+                    tuple(foreign_key["referred_columns"]),
+                )
+            )
         if actual_fks != expected_fks:
             raise LegacySchemaError(
                 f"Refusing to stamp incompatible legacy foreign keys on {table.name}."
             )
-        expected_uniques = {
-            (constraint.name, tuple(column.name for column in constraint.columns))
+        expected_unique_by_name = {
+            constraint.name: tuple(column.name for column in constraint.columns)
             for constraint in table.constraints
             if isinstance(constraint, UniqueConstraint)
         }
-        actual_uniques = {
-            (constraint["name"], tuple(constraint["column_names"]))
-            for constraint in inspector.get_unique_constraints(table.name, schema=schema)
-        }
+        expected_uniques = set(expected_unique_by_name.items())
+        actual_uniques = set()
+        for constraint in inspector.get_unique_constraints(table.name, schema=schema):
+            options = constraint.get("dialect_options") or {}
+            if options.get("postgresql_nulls_not_distinct") or options.get("postgresql_include"):
+                raise LegacySchemaError(
+                    f"Refusing to stamp incompatible legacy unique constraint options "
+                    f"on {table.name}."
+                )
+            actual_uniques.add((constraint["name"], tuple(constraint["column_names"])))
         if actual_uniques != expected_uniques:
             raise LegacySchemaError(
                 f"Refusing to stamp incompatible legacy unique constraints on {table.name}."
             )
-        expected_checks = {
-            constraint.name
-            for constraint in table.constraints
-            if isinstance(constraint, CheckConstraint)
-        }
-        # Enum checks are also CheckConstraints on the table.
-        for column in table.columns:
-            if isinstance(column.type, SAEnum):
-                expected_checks.add(column.type.name)
+        expected_checks = _EXPECTED_CHECKS.get(table.name, {})
         actual_checks = {
-            constraint["name"]
+            constraint["name"]: constraint.get("sqltext")
             for constraint in inspector.get_check_constraints(table.name, schema=schema)
         }
-        if not expected_checks <= actual_checks:
+        if set(actual_checks) != set(expected_checks):
             raise LegacySchemaError(
                 f"Refusing to stamp incompatible legacy check constraints on {table.name}."
             )
-        expected_indexes = {index.name for index in table.indexes}
-        actual_indexes = {
-            index["name"] for index in inspector.get_indexes(table.name, schema=schema)
+        for name, spec in expected_checks.items():
+            if not _check_expression_matches(actual_checks[name], spec):
+                raise LegacySchemaError(
+                    f"Refusing to stamp incompatible legacy check constraint {table.name}.{name}."
+                )
+        if bind.dialect.name == "postgresql":
+            unvalidated = (
+                bind.execute(
+                    text(
+                        "SELECT c.conname FROM pg_constraint c "
+                        "JOIN pg_class t ON t.oid = c.conrelid "
+                        "JOIN pg_namespace n ON n.oid = t.relnamespace "
+                        "WHERE n.nspname = :schema AND t.relname = :table "
+                        "AND c.contype = 'c' AND NOT c.convalidated"
+                    ),
+                    {"schema": schema, "table": table.name},
+                )
+                .scalars()
+                .all()
+            )
+            if unvalidated:
+                raise LegacySchemaError(
+                    f"Refusing to stamp unvalidated legacy check constraints on {table.name}: "
+                    f"{sorted(unvalidated)}."
+                )
+        expected_indexes = {
+            (index.name, tuple(column.name for column in index.columns), bool(index.unique))
+            for index in table.indexes
         }
-        if not expected_indexes <= actual_indexes:
+        matched_indexes = set()
+        for index in inspector.get_indexes(table.name, schema=schema):
+            dup = index.get("duplicates_constraint")
+            if dup in expected_unique_by_name:
+                if (
+                    not index.get("unique")
+                    or tuple(index["column_names"]) != expected_unique_by_name[dup]
+                    or _index_has_extras(index)
+                ):
+                    raise LegacySchemaError(
+                        f"Refusing to stamp incompatible unique constraint index on {table.name}."
+                    )
+                continue
+            signature = (index["name"], tuple(index["column_names"]), bool(index.get("unique")))
+            if signature in expected_indexes:
+                if _index_has_extras(index):
+                    raise LegacySchemaError(
+                        f"Refusing to stamp incompatible legacy index {index['name']} "
+                        f"on {table.name}."
+                    )
+                matched_indexes.add(signature)
+            elif index.get("unique"):
+                raise LegacySchemaError(
+                    f"Refusing to stamp unexpected unique index {index['name']} on {table.name}."
+                )
+        if matched_indexes != expected_indexes:
             raise LegacySchemaError(
                 f"Refusing to stamp incompatible legacy indexes on {table.name}."
             )
@@ -272,7 +447,7 @@ def _validate_legacy(bind: Connection, schema: str | None) -> None:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    schema = _translated_schema(bind)
+    schema = _effective_schema(bind)
     inspector = inspect(bind)
     existing = set(inspector.get_table_names(schema=schema))
     baseline = set(_LEGACY.tables)

@@ -8,8 +8,10 @@ mutable application model metadata or use autogenerate.
 
 - `alembic.ini` points at `migrations/` for direct CLI use.
 - `migrations/env.py` uses an injected `config.attributes["connection"]` when
-  present, otherwise reads `DATABASE_URL` through application settings. Isolated
-  schema tests pass an engine/connection with `schema_translate_map`.
+  present, otherwise creates an engine through `app.db.create_app_engine(force_null_pool=True)`
+  so direct Alembic CLI runs enforce the same hosted TLS, `connect_timeout=5`,
+  `prepare_threshold=None` and `NullPool` policy as `init_db`/setup. Isolated
+  schema tests pass an engine/connection with `schema_translate_map` or `search_path`.
 - `app.db.upgrade_database(target=None)` / `app.db.init_db(engine=None)` are the
   programmatic migration entrypoints for an engine or injected connection.
 - Local Docker copies `alembic.ini` and `migrations/` into the app image. Local
@@ -32,16 +34,23 @@ uv run --env-file .env.vercel.local python -m scripts.prepare_vercel --check
 `0001_initial_schema` creates the original `customers`, `orders`, `order_items`,
 `refunds`, `tickets`, `messages` and `doc_chunks` schema (including the pgvector
 extension/column) on an empty database. If the pre-Alembic tables already exist,
-it validates the full baseline (tables, columns, types, nullability, primary/foreign
-keys, unique/check constraints and indexes) and adopts it without recreating or
-resetting data. A partial or incompatible legacy schema raises an error and is not
-stamped. Stamping an incompatible schema requires an explicit human decision outside
-these migrations.
+it resolves the active schema (`schema_translate_map` or PostgreSQL
+`current_schema()`), validates the full baseline (tables, columns, types,
+nullability, primary keys, full foreign-key tuples/referred schema/options, unique
+constraints, validated known check expressions, and indexes including unexpected
+unique/partial/expression indexes) and adopts it without recreating or resetting
+data. A partial or incompatible legacy schema raises an error and is not stamped
+when the caller rolls back the failed migration transaction. Stamping an
+incompatible schema requires an explicit human decision outside these migrations.
 
 `0002_identity_sequence` adds `identities` and repairs the PostgreSQL
-`customers.id` sequence from `MAX(id)`. Explicit seeded IDs 1/2 therefore allocate
-the next new customer as ID 3 instead of colliding; `scripts.seed` also resyncs the
-sequence after inserting explicit demo IDs.
+`customers.id` sequence under a `SHARE ROW EXCLUSIVE` table lock, reading
+`MAX(id)` and sequence `last_value`/`is_called` and advancing forward only (never
+rewinding an ahead sequence, advancing an uncalled sequence that would collide,
+and refusing missing owned sequences). Explicit seeded IDs 1/2 therefore allocate
+the next new customer as ID 3 instead of colliding; `scripts.seed` keeps its own
+runtime copy of the same locked, forward-only, missing-sequence-refusing sync so
+historical migrations stay independent of runtime helpers.
 
 Upgrades preserve existing customers, orders, order items, refunds, tickets,
 messages and policy vectors. Re-running migrations is idempotent. The destructive

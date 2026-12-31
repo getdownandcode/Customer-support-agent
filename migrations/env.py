@@ -5,9 +5,8 @@ mutable application ``Base.metadata`` here or in a revision file.
 """
 
 from alembic import context
-from sqlalchemy import create_engine, pool
 
-from app.config import get_settings
+from app.db import create_app_engine
 
 config = context.config
 
@@ -34,7 +33,7 @@ def run_migrations_online() -> None:
         # Callers may pass a connection on an isolated schema; they own its transaction.
         _run_with_connection(injected)
         return
-    engine = create_engine(get_settings().database_url, poolclass=pool.NullPool)
+    engine = create_app_engine(force_null_pool=True)
     try:
         with engine.connect() as connection:
             _run_with_connection(connection)

@@ -14,20 +14,29 @@ branch_labels = None
 depends_on = None
 
 
-def _translated_schema(bind) -> str | None:
+def _effective_schema(bind) -> str | None:
     mapping = bind.get_execution_options().get("schema_translate_map") or {}
-    return mapping.get(None)
+    schema = mapping.get(None)
+    if schema is not None:
+        return schema
+    current = bind.execute(sa.text("SELECT current_schema()")).scalar_one()
+    if current is None:
+        raise RuntimeError(
+            "Refusing to synchronize customer sequence: PostgreSQL search_path has no active "
+            "schema."
+        )
+    return current
 
 
 def _sync_customer_sequence(bind) -> None:
     if bind.dialect.name != "postgresql":
         return
-    schema = _translated_schema(bind)
+    schema = _effective_schema(bind)
     preparer = bind.dialect.identifier_preparer
-    if schema is None:
-        table_ref = preparer.quote("customers")
-    else:
-        table_ref = f"{preparer.quote(schema)}.{preparer.quote('customers')}"
+    table_ref = f"{preparer.quote(schema)}.{preparer.quote('customers')}"
+    # Serialize against concurrent inserts/updates/deletes before inspecting MAX(id)
+    # and sequence state so allocated IDs can never collide with new rows.
+    bind.execute(sa.text(f"LOCK TABLE {table_ref} IN SHARE ROW EXCLUSIVE MODE"))
     sequence = bind.execute(
         sa.text("SELECT pg_get_serial_sequence(:table_name, 'id')"),
         {"table_name": table_ref},
@@ -36,13 +45,29 @@ def _sync_customer_sequence(bind) -> None:
         raise RuntimeError(
             "Refusing to guess customer ID allocation: customers.id has no owned sequence."
         )
+    seq_schema, seq_name = bind.execute(
+        sa.text(
+            "SELECT n.nspname, c.relname "
+            "FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.oid = CAST(:sequence AS regclass)"
+        ),
+        {"sequence": sequence},
+    ).one()
+    seq_ref = f"{preparer.quote(seq_schema)}.{preparer.quote(seq_name)}"
+    last_value, is_called = bind.execute(
+        sa.text(f"SELECT last_value, is_called FROM {seq_ref}")
+    ).one()
+    next_value = last_value if not is_called else last_value + 1
     max_id = bind.execute(sa.text(f"SELECT MAX(id) FROM {table_ref}")).scalar_one()
-    if max_id is None:
-        bind.execute(
-            sa.text("SELECT setval(CAST(:sequence AS regclass), 1, false)"),
-            {"sequence": sequence},
-        )
-    else:
+    # Advance forward only; never rewind a sequence that is already ahead.
+    if max_id is None or max_id < 1:
+        if next_value < 1:
+            bind.execute(
+                sa.text("SELECT setval(CAST(:sequence AS regclass), 1, false)"),
+                {"sequence": sequence},
+            )
+    elif next_value <= max_id:
         bind.execute(
             sa.text("SELECT setval(CAST(:sequence AS regclass), :value, true)"),
             {"sequence": sequence, "value": max_id},
