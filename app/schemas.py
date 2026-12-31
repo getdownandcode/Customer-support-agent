@@ -1,0 +1,116 @@
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.models import OrderStatus, RefundStatus, TicketStatus
+
+
+class RefundReason(StrEnum):
+    MISSING = "missing"
+    WRONG = "wrong"
+    DAMAGED = "damaged"
+    COLD = "cold"
+    LATE = "late"
+    NOT_ARRIVED = "not_arrived"
+
+
+class Result(BaseModel):
+    ok: bool
+    message: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class OrderItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    price: int = Field(ge=0)
+    qty: int = Field(gt=0)
+
+
+class OrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    customer_id: int
+    restaurant: str
+    status: OrderStatus
+    delivery_fee: int = Field(ge=0)
+    total: int = Field(ge=0)
+    placed_at: datetime
+    eta: datetime
+    delivered_at: datetime | None
+    items: list[OrderItemOut]
+
+
+class RefundOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    order_id: int
+    amount: int = Field(ge=0)
+    reason: str
+    status: RefundStatus
+    created_at: datetime
+
+
+class TicketOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    customer_id: int
+    order_id: int | None
+    summary: str
+    status: TicketStatus
+    created_at: datetime
+
+
+class Source(BaseModel):
+    source: str
+    section: str
+    content: str
+    score: float
+
+
+class Action(BaseModel):
+    tool: str
+    result: Result
+
+
+class PendingAction(BaseModel):
+    tool: Literal["cancel_order", "request_refund"]
+    arguments: dict[str, Any]
+    proposed_at_message_id: int
+
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    message: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    sources: list[Source] = Field(default_factory=list)
+    actions: list[Action] = Field(default_factory=list)
+
+
+class MessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    conversation_id: str
+    role: str
+    content: str
+    meta_json: dict[str, Any]
+    created_at: datetime
+
+
+class RefundDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approved", "rejected"]

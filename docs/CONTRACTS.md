@@ -1,0 +1,109 @@
+# Shared contracts (Phase 0)
+
+These contracts freeze the interfaces before parallel work. The original PRD and
+architecture still define product behaviour. Workers report needed interface changes
+to the orchestrator instead of editing files outside their ownership.
+
+## Python and transactions
+
+- Public function names and positional arguments match `ARCHITECTURE.md`.
+- Services, retrieval and the agent are synchronous. Optional keyword-only `session`
+  injection makes tests and API transactions independent of global state.
+- Use `app.db.session_scope(session)`: an injected session is never committed or
+  closed by a service; an owned session commits on success and rolls back on error.
+  Services flush writes. Returned orders have eagerly loaded items.
+- Service writes must lock the customer-scoped order row before checking eligibility
+  and writing (`SELECT ... FOR UPDATE` in Postgres). The unique constraint on
+  `refunds.order_id` is the final duplicate guard. Do not leave cancellation half-applied.
+- `get_order` raises `OrderNotFoundError` for both nonexistent and other-customer orders.
+  Mutating services return `Result(ok=False, ...)` for business failures. Ticket creation
+  raises the same ownership error for an inaccessible order. Never disclose its contents.
+- Use integer rupees and aware UTC datetimes. `OrderItem.price` is the per-unit price;
+  selected item IDs represent full line quantities. Reject unknown or duplicate item IDs.
+
+## Service results (task A)
+
+`Result` is a Pydantic model with `ok`, `message` and JSON-compatible `data`.
+
+- Successful cancellation/refund: `data` includes `order_id`, `refund_id`, `amount`
+  and `refund_status` (`approved`, `pending`, `rejected`). Cancellation is always a
+  full, approved refund, independent of the Rs 300 problem-refund review threshold.
+- Human handoff: create a ticket and include `ticket_id` and `handoff: true` in data.
+  A handoff is `ok: false` because the requested refund was not performed.
+- `not_arrived` always hands off, including after the report window. Duplicate
+  requests hand off, including after rejection. Cancellation counts as a refund.
+- Item and cold complaints require a delivered order and a report no later than
+  24 hours after delivery. Exactly 24 hours is allowed. Late means strictly more
+  than 30 minutes: for delivered orders use `delivered_at - eta`, otherwise `now - eta`.
+  Late refunds may apply while on the way; the report window applies once delivered.
+  Placed, preparing or cancelled orders do not qualify for a late refund.
+- A zero delivery fee produces an explanatory refusal, not a zero-amount refund.
+- `review_refund(refund_id, decision)` accepts only `approved`/`rejected` and only
+  changes pending refunds. It is an admin-only service, never an LLM tool.
+
+## Retrieval (task B)
+
+- `ingest_policies` replaces all chunks in one transaction, splitting by `##`.
+  Return the count. Repeating ingestion must not duplicate sections.
+- `Source` has `source`, `section`, `content`, `score`. Source filenames are relative
+  to `docs/policies/` (for example `refunds.md`); section is the heading text.
+- Use hosted Gemini `gemini-embedding-001` with `outputDimensionality: 384` via
+  `EMBEDDING_BASE_URL` (default Gemini v1beta), `EMBEDDING_API_KEY`, `EMBEDDING_MODEL`.
+  Use HTTPX directly, `x-goog-api-key` headers, `:batchEmbedContents` or `:embedContent`,
+  and the protocol's document/query task type. Validate dimensions, count and finite
+  values, and normalize vectors without NumPy. Set timeouts and bound retries.
+- Inject the `Embedder` protocol in tests: no downloads or API keys during pytest.
+  No local embedding model, sentence-transformers, PyTorch or model server is allowed.
+  This overrides the original local BGE requirement for the user's 8 GB Mac.
+- Request and store exactly 384 dimensions to preserve the shared database schema.
+  The [Gemini embedding docs](https://ai.google.dev/gemini-api/docs/embeddings)
+  document flexible output dimensionality and retrieval task types.
+- Persist policy vectors in Postgres; skip unchanged ingestion to avoid repeat API
+  calls. Store the model ID in `DocChunk.embedding_model`, explicitly setting it from
+  settings, and require re-ingestion after model changes. Never search mixed model spaces.
+- Use cosine similarity; higher scores are better. PostgreSQL must use pgvector.
+  SQLite's JSON vector column is only a deterministic test adapter.
+- Expose an ingestion CLI (`python -m app.rag.ingest`) and document its behaviour
+  to the orchestrator. Policy ingestion/startup wiring belongs to Phase 2.
+
+## Agent (task C)
+
+- `LLMClient.complete(messages, tools)` returns one OpenAI-compatible assistant
+  message (`content`, optional `tool_calls`). Tests inject a scripted fake.
+- `OpenAICompatibleClient` reads all three `LLM_*` settings, uses HTTP timeouts and
+  bounded failures, and never includes keys in errors. No provider-specific key discovery.
+- Tool schema names equal interface function names. Exclude `customer_id`, amounts,
+  approval status and admin functions from model-controlled arguments. Reject unexpected
+  arguments. Add the server's customer ID at execution time, even for tickets.
+- Return a `ChatResponse` with `reply`, `sources: list[Source]`, and
+  `actions: list[Action]`. An Action is `{tool, result: {ok, message, data}}`.
+- Persist user and assistant turns in `messages`, scoped by customer and conversation.
+  Assistant `meta_json` contains `sources`, `actions` and `pending_action` (or null).
+  `pending_action` follows the `PendingAction` schema and is server-generated.
+- Ask for confirmation without executing a cancellation/refund. Only an explicit
+  affirmative in a **later user turn** can execute the exact stored proposal. The LLM
+  cannot grant confirmation, change its arguments or synthesize an earlier user turn.
+  Reject/clear pending actions on denial or replacement. Preserve state over reloads.
+- Count each individual attempted tool execution toward the five-call limit, including
+  invalid tools and tool errors. Exhaustion creates one ticket and ends the turn.
+- Tool errors return `Result` to the model. Enforce the budget even for parallel
+  tool-call batches. Unsupported policies offer a ticket; off-topic requests are declined.
+- Ground citations in actual retrieved chunks; do not trust model-invented source metadata.
+- Test against monkeypatched service/RAG stubs inside task C's owned test file.
+
+## HTTP and UI (task D, integration in Phase 2)
+
+- Demo customer is always server-configured ID 1. Admin is local demo only.
+- `GET /api/orders` -> JSON array of `OrderOut` (newest first).
+- `POST /api/chat` -> `ChatResponse`; request is `{conversation_id, message}`.
+- `GET /api/chat/{conversation_id}` -> array of `MessageOut` in ascending ID order.
+  Use assistant `meta_json.sources/actions` to restore source/action displays.
+- `GET /api/admin/refunds` -> array of pending `RefundOut`.
+- `POST /api/admin/refunds/{id}` with `{decision: "approved" | "rejected"}` -> `Result`.
+- `GET /api/admin/tickets` -> array of open `TicketOut`.
+- API failures use FastAPI's `{detail: string}` with an appropriate non-2xx code.
+  The UI checks HTTP status and renders all content as text, never unsanitized HTML.
+- UI owns a stable conversation ID in localStorage, reloads server history, prevents
+  duplicate submissions, refreshes orders after actions, and implements loading/error states.
+- UI uses plain HTML/CSS/JS with local assets. Add a runnable mock API check under
+  `web/` without requiring real backend endpoints. Do not edit backend files.
