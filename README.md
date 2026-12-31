@@ -7,7 +7,7 @@ support ticket. The admin page reviews pending refunds. Chat survives a page rel
 The app uses hosted chat and embedding APIs. It runs no local models and is sized
 for an 8 GB Mac sharing memory with T3 Code.
 
-Validated: **356 PostgreSQL tests**, **348 SQLite tests** (eight PostgreSQL-only
+Validated: **370 PostgreSQL tests**, **362 SQLite tests** (eight PostgreSQL-only
 skips), and **49 web tests**. The last recorded live eval passed **50/50 cases**
 with zero unauthorized actions; it was not rerun for the Vercel setup change.
 See [measured results](docs/PHASE2_RESULTS.md) for scope and limitations.

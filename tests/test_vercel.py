@@ -90,6 +90,26 @@ def test_hosted_database_uses_no_idle_pool_and_bounded_connections(hosted, monke
     assert captured["connect_args"] == {"connect_timeout": 5, "prepare_threshold": None}
 
 
+@pytest.mark.parametrize(
+    "query",
+    ["", "?sslmode=", "?sslmode=disable", "?sslmode=prefer", "?sslmode=require&sslmode=disable"],
+)
+def test_hosted_database_rejects_missing_or_ambiguous_tls(hosted, monkeypatch, query):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://demo:fake@db.example/demo" + query)
+    get_settings.cache_clear()
+    monkeypatch.setattr(
+        db, "create_engine", lambda *_a, **_kw: pytest.fail("Accepted insecure URL")
+    )
+    with pytest.raises(ValueError, match="sslmode"):
+        db.get_engine()
+
+
+@pytest.mark.parametrize("mode", ["require", "verify-ca", "verify-full"])
+def test_hosted_tls_modes_are_accepted(mode):
+    url = f"postgresql+psycopg://demo:fake@db.example/demo?sslmode={mode}"
+    assert Settings(database_url=url, _env_file=None).hosted_database_url() == url
+
+
 def test_hosted_transactions_limit_statement_and_lock_waits(hosted, monkeypatch, engine):
     if engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL transaction settings")
@@ -250,3 +270,65 @@ def test_hosted_preparation_check_never_connects_with_incomplete_settings(monkey
     output = capsys.readouterr()
     assert "Hosted settings are incomplete" in output.err
     assert "do-not-echo" not in output.err
+
+
+def test_partial_demo_is_rejected_without_overwrite_or_provider_calls(engine):
+    with Session(engine) as session, session.begin():
+        session.add(Customer(id=2, name="Keep existing customer"))
+    embedder = FakeEmbedder()
+    with pytest.raises(prepare_vercel.PreparationError, match="separate empty demo database"):
+        prepare_vercel.prepare_database(engine, embedder=embedder)
+    assert embedder.calls == 0
+    with Session(engine) as session:
+        assert session.get(Customer, 2).name == "Keep existing customer"
+        assert session.scalar(select(func.count()).select_from(Customer)) == 1
+        assert session.scalar(select(func.count()).select_from(DocChunk)) == 0
+
+
+@pytest.mark.parametrize("damage", ["missing_order", "wrong_owner", "missing_items"])
+def test_readiness_requires_documented_demo_orders_and_ownership(engine, damage):
+    prepare_vercel.prepare_database(engine, embedder=FakeEmbedder())
+    with Session(engine) as session, session.begin():
+        order = session.get(Order, 1003)
+        if damage == "missing_order":
+            session.delete(order)
+        elif damage == "wrong_owner":
+            order.customer_id = 2
+        else:
+            order.items.clear()
+    with Session(engine) as session:
+        with pytest.raises(prepare_vercel.PreparationError, match="incomplete"):
+            prepare_vercel.check_database(session)
+        assert session.scalar(select(func.count()).select_from(Order)) == (
+            5 if damage == "missing_order" else 6
+        )
+
+
+def test_readiness_rejects_and_preparation_repairs_zero_policy_vectors(engine):
+    embedder = FakeEmbedder()
+    prepare_vercel.prepare_database(engine, embedder=embedder)
+    with Session(engine) as session, session.begin():
+        row = session.scalars(select(DocChunk)).first()
+        row.embedding = [0.0] * 384
+    with Session(engine) as session:
+        with pytest.raises(prepare_vercel.PreparationError, match="vectors are invalid"):
+            prepare_vercel.check_database(session)
+    assert prepare_vercel.prepare_database(engine, embedder=embedder) == 16
+    assert embedder.calls == 2
+
+
+def test_read_only_check_needs_no_provider_keys_or_demo_password(
+    hosted, monkeypatch, engine, capsys
+):
+    prepare_vercel.prepare_database(engine, embedder=FakeEmbedder())
+    monkeypatch.setenv("DATABASE_URL", "postgresql://demo:fake@db.example/demo?sslmode=require")
+    monkeypatch.delenv("DEMO_ACCESS_PASSWORD")
+    get_settings.cache_clear()
+    monkeypatch.setattr(prepare_vercel, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        prepare_vercel,
+        "prepare_database",
+        lambda *_a, **_kw: pytest.fail("Read-only check wrote data"),
+    )
+    assert prepare_vercel.main(["--check"]) == 0
+    assert "16 current policy sections" in capsys.readouterr().out

@@ -10,17 +10,26 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.db import get_engine, init_db
 from app.models import Customer, DocChunk, Order
-from app.rag.ingest import Embedder, ingest_policies, load_policy_sections
+from app.rag.ingest import (
+    Embedder,
+    EmbeddingValidationError,
+    ingest_policies,
+    load_policy_sections,
+    normalize_vector,
+)
 from scripts.seed import seed_data
 
 
-def validate_settings(settings: Settings) -> None:
+class PreparationError(ValueError):
+    """An actionable, safe diagnostic without connection strings or input values."""
+
+
+def validate_settings(settings: Settings, *, check_only: bool = False) -> None:
     if not settings.vercel:
         raise ValueError("Set VERCEL=1 for hosted preparation.")
-    if "database_url" not in settings.model_fields_set or not settings.database_url.startswith(
-        "postgresql+psycopg://"
-    ):
-        raise ValueError("Set an explicit PostgreSQL DATABASE_URL with TLS enabled.")
+    settings.hosted_database_url()
+    if check_only:
+        return
     if len(settings.demo_access_password.get_secret_value()) < 16:
         raise ValueError("Set DEMO_ACCESS_PASSWORD to a random value of at least 16 characters.")
     for name in ("llm_api_key", "embedding_api_key"):
@@ -28,17 +37,26 @@ def validate_settings(settings: Settings) -> None:
             raise ValueError(f"Set {name.upper()}.")
 
 
-def check_database(session: Session) -> int:
-    """Read-only check of demo data and the policy content/model in this checkout."""
-    settings = get_settings()
+def check_demo_rows(session: Session) -> None:
+    required = {1001: 1, 1002: 1, 1003: 1, 1004: 1, 1005: 1, 2001: 2}
+    orders = list(session.scalars(select(Order).where(Order.id.in_(required))))
     if (
-        session.get(Customer, settings.demo_customer_id) is None
-        or session.scalar(
-            select(Order.id).where(Order.customer_id == settings.demo_customer_id).limit(1)
-        )
-        is None
+        session.get(Customer, get_settings().demo_customer_id) is None
+        or len(orders) != len(required)
+        or any(order.customer_id != required[order.id] or not order.items for order in orders)
     ):
-        raise ValueError("Demo customer/orders are missing; run preparation first.")
+        raise PreparationError(
+            "Demo customer/orders are incomplete. Preparation preserves existing data; "
+            "it will not overwrite a partial database. Restore the missing demo rows or "
+            "use a separate empty demo database. Reset only if existing operational data "
+            "can be discarded."
+        )
+
+
+def check_database(session: Session) -> int:
+    """Read-only check of demo rows and current, usable policy embeddings."""
+    settings = get_settings()
+    check_demo_rows(session)
     expected = {
         (section.source, section.section, section.content, settings.embedding_model)
         for section in load_policy_sections(settings.policies_dir)
@@ -46,7 +64,12 @@ def check_database(session: Session) -> int:
     rows = list(session.scalars(select(DocChunk)))
     actual = {(row.source, row.section, row.content, row.embedding_model) for row in rows}
     if not expected or actual != expected:
-        raise ValueError("Policy index is missing or stale; run preparation again.")
+        raise PreparationError("Policy index is missing or stale; run preparation again.")
+    try:
+        for row in rows:
+            normalize_vector(row.embedding)
+    except (EmbeddingValidationError, TypeError):
+        raise PreparationError("Policy vectors are invalid; run preparation again.") from None
     return len(rows)
 
 
@@ -58,6 +81,7 @@ def prepare_database(engine: Engine, *, embedder: Embedder | None = None) -> int
             session.execute(text("SELECT pg_advisory_xact_lock(71524701)"))
         if session.scalar(select(Customer.id).limit(1)) is None:
             seed_data(session)
+        check_demo_rows(session)
         ingest_policies(session=session, embedder=embedder)
         return check_database(session)
 
@@ -70,13 +94,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         settings = get_settings()
-        validate_settings(settings)
+        validate_settings(settings, check_only=args.check)
     except ValueError:
         # Pydantic errors can contain input values. Never echo configuration/secrets.
+        needed = "VERCEL=1 and an explicit PostgreSQL DATABASE_URL with sslmode=require or stricter"
+        if not args.check:
+            needed += ", LLM_API_KEY, EMBEDDING_API_KEY and a 16+ character DEMO_ACCESS_PASSWORD"
         print(
-            "Hosted settings are incomplete. Set VERCEL=1, DATABASE_URL, LLM_API_KEY, "
-            "EMBEDDING_API_KEY and a 16+ character DEMO_ACCESS_PASSWORD. "
-            "See docs/VERCEL_DEPLOYMENT.md.",
+            f"Hosted settings are incomplete. Set {needed}. See docs/VERCEL_DEPLOYMENT.md.",
             file=sys.stderr,
         )
         return 1
@@ -87,6 +112,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 count = check_database(session)
         else:
             count = prepare_database(engine)
+    except PreparationError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     except Exception as error:
         # Database exceptions may include DSNs/SQL parameters; print the class only.
         print(

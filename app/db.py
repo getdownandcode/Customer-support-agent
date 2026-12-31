@@ -13,13 +13,9 @@ from app.config import get_settings
 def get_engine() -> Engine:
     settings = get_settings()
     if settings.vercel:
-        if "database_url" not in settings.model_fields_set or not settings.database_url.startswith(
-            "postgresql+psycopg://"
-        ):
-            raise ValueError("Vercel requires an explicit PostgreSQL DATABASE_URL")
         # The managed provider pools connections; warm functions retain no idle sockets.
         return create_engine(
-            settings.database_url,
+            settings.hosted_database_url(),
             pool_pre_ping=True,
             poolclass=NullPool,
             connect_args={"connect_timeout": 5, "prepare_threshold": None},

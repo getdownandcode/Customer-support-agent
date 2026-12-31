@@ -37,6 +37,7 @@ Create a dedicated managed PostgreSQL database with **pgvector**. For example,
 [pooled connection URL](https://neon.com/docs/connect/connection-pooling) suitable
 for serverless apps. Pick a database region close to the Vercel function region.
 Use the provider's TLS connection string, with `sslmode=require` or stricter.
+Hosted connections reject missing, plaintext or ambiguous TLS modes.
 The setup role must be able to create the vector extension and tables.
 
 Use separate databases or provider branches for Preview and Production. Never
@@ -89,10 +90,14 @@ uv run --env-file .env.vercel.local python -m scripts.prepare_vercel --check
 Preparation creates the extension/tables, seeds six orders relative to now only
 when there are no customers, and indexes the 16 policy sections. It preserves
 existing orders, refunds, tickets and chat history. Unchanged embeddings are reused.
+An existing database missing any of the six demo orders, their owner or item lines
+is rejected without reseeding. Restore the missing rows or use a separate empty
+demo database; preparation never repairs partial operational data by resetting it.
 Seed and index writes roll back together if indexing fails; newly created empty
-tables/extension may remain. `--check` reads customer/orders and compares indexed
-policy content/model to this checkout; it makes no model calls or data changes.
-It cannot verify that provider keys are valid or that chat is available.
+tables/extension may remain. `--check` verifies all demo orders and their ownership,
+compares policy content/model and validates stored vectors; it makes no model
+calls or data changes and needs no API keys or demo password. It still requires
+`VERCEL=1` and an explicit TLS database URL. It cannot certify model availability.
 
 Builds and hosted cold starts never create tables, seed data or call embedding
 APIs. After changing policies or the embedding model, rerun preparation for each
@@ -180,8 +185,8 @@ Docker path keeps its startup/indexing behavior and container limits.
 
 ## Local validation for this handoff
 
-- PostgreSQL: **356 passed**, including all 27 deployment tests.
-- SQLite: **348 passed, 8 PostgreSQL-only skips**.
+- PostgreSQL: **370 passed**, including all 41 deployment tests.
+- SQLite: **362 passed, 8 PostgreSQL-only skips**.
 - Web: **49 passed**.
 - Ruff lint/format, locked dependencies, Compose configuration and Vercel schema
   fields/preset checks passed.

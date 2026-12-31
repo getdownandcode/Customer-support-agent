@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,6 +32,18 @@ class Settings(BaseSettings):
             if value.startswith(prefix):
                 return "postgresql+psycopg://" + value[len(prefix) :]
         return value
+
+    def hosted_database_url(self) -> str:
+        if "database_url" not in self.model_fields_set or not self.database_url.startswith(
+            "postgresql+psycopg://"
+        ):
+            raise ValueError("Vercel requires an explicit PostgreSQL DATABASE_URL")
+        modes = parse_qs(urlsplit(self.database_url).query, keep_blank_values=True).get("sslmode")
+        if modes not in (["require"], ["verify-ca"], ["verify-full"]):
+            raise ValueError(
+                "Hosted DATABASE_URL must use sslmode=require, verify-ca or verify-full"
+            )
+        return self.database_url
 
 
 @lru_cache
