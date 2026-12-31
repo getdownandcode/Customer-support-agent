@@ -257,10 +257,6 @@ def build_embedder() -> Embedder:
     return GeminiEmbedder()
 
 
-def _model_id() -> str:
-    return get_settings().embedding_model
-
-
 def ingest_policies(
     policies_dir: Path | None = None,
     *,
@@ -270,7 +266,7 @@ def ingest_policies(
     """Replace ## chunks using hosted embedding APIs; vectors have 384 dimensions."""
     directory = policies_dir if policies_dir is not None else get_settings().policies_dir
     sections = load_policy_sections(directory)
-    model = _model_id()
+    model = get_settings().embedding_model
     active_embedder = embedder if embedder is not None else build_embedder()
 
     with session_scope(session) as db:
@@ -278,18 +274,15 @@ def ingest_policies(
         existing = {(row.source, row.section): row for row in existing_rows}
         desired_keys = {(section.source, section.section) for section in sections}
 
-        unchanged: dict[tuple[str, str], DocChunk] = {}
         to_embed: list[PolicySection] = []
         for section in sections:
             row = existing.get((section.source, section.section))
             if (
-                row is not None
-                and row.content == section.content
-                and row.embedding_model == model
-                and _valid_stored_embedding(row.embedding)
+                row is None
+                or row.content != section.content
+                or row.embedding_model != model
+                or not _valid_stored_embedding(row.embedding)
             ):
-                unchanged[(section.source, section.section)] = row
-            else:
                 to_embed.append(section)
 
         vectors: list[list[float]] = []
