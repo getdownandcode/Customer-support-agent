@@ -1,8 +1,25 @@
 # QB-001 progress — part 1
 
-Status: Part 1 implemented on a focused stacked PR; awaiting parent review. Parts
-2 and 3 remain planned; no login routes/UI, session enforcement or deployment auth
-changes are enabled by this part.
+Status: **QB-001 is not complete.** Part 1 is in [PR #17](https://github.com/getdownandcode/Customer-support-agent/pull/17)
+and requires the review fixes below. Parts 2 and 3 remain planned; no login
+routes/UI, session enforcement or deployment auth changes are enabled yet.
+
+## Review fixes before accepting part 1
+
+- Apply the same hosted TLS/pooler settings to the direct Alembic CLI.
+- Validate full legacy check expressions, indexes and foreign-key targets;
+  refuse incompatible extra constraints instead of relying on object names.
+- Lock customer inserts during sequence synchronization and only advance a sequence;
+  never rewind an ahead sequence. Reject missing sequences in the seed helper.
+- Reject NUL bytes in identity claims/names and keep provisioning free of DDL.
+- Test adoption from a separate pre-Alembic schema snapshot, not migrations themselves.
+
+## Still required for the full ticket
+
+2. Hosted OIDC login/callback/logout, server-side sessions, CSRF protection and
+   authenticated customer/staff dependencies across JSON, SSE and admin pages.
+3. Sign-in/account UI, deployment settings and setup docs, plus fake-provider,
+   ownership/session/CSRF and UI tests. Review and test each stacked delivery.
 
 ## Part 1 deliverables
 

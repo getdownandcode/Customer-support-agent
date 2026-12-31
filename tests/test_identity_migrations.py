@@ -124,10 +124,21 @@ def test_resolve_identity_validates_claims_without_writes(session: Session):
         ("https://id.example.test", "subject "),
         ("x" * 256, "subject"),
         ("https://id.example.test", "x" * 256),
+        ("bad\x00issuer", "subject"),
+        ("https://id.example.test", "bad\x00subject"),
         (None, "subject"),
     ]:
         with pytest.raises(IdentityValidationError):
             resolve_identity(issuer, subject, session=session)
+    assert session.scalar(select(func.count()).select_from(Identity)) == 0
+    assert session.scalar(select(func.count()).select_from(Customer)) == 2
+
+
+def test_display_name_rejects_nul_without_database_errors(session: Session):
+    with pytest.raises(IdentityValidationError, match="display_name"):
+        resolve_identity(
+            "https://id.example.test", "subject", display_name="A\x00B", session=session
+        )
     assert session.scalar(select(func.count()).select_from(Identity)) == 0
     assert session.scalar(select(func.count()).select_from(Customer)) == 2
 
@@ -254,6 +265,12 @@ def test_provisioning_cli_is_explicit_and_terminal_only(tmp_path, monkeypatch, c
         db.init_db()
         with db.get_session_factory().begin() as session:
             session.add_all([Customer(id=1, name="Aarav"), Customer(id=2, name="Meera")])
+
+        monkeypatch.setattr(
+            db.command,
+            "upgrade",
+            lambda *_a, **_kw: pytest.fail("Provisioning must not run pending migrations"),
+        )
 
         assert (
             provision_cli.main(

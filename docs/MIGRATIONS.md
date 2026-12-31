@@ -71,7 +71,8 @@ browser/provider role claims.
 - `set_staff_access(issuer, subject, staff=..., session=None)` grants/revokes staff
   on an already-provisioned identity and refuses unknown identities.
 
-Terminal-only provisioning CLI (no HTTP route; applies migrations first):
+Terminal-only provisioning CLI (no HTTP route). Run explicit database setup first;
+role changes never apply pending migrations, including emergency staff revocation:
 
 ```sh
 uv run python -m scripts.provision_identity link \

@@ -44,10 +44,11 @@ def _validated_claim(value: object, field: str) -> str:
         or not value
         or value != value.strip()
         or len(value) > _MAX_CLAIM_LENGTH
+        or "\x00" in value
     ):
         raise IdentityValidationError(
             f"{field} must be a non-empty string of at most {_MAX_CLAIM_LENGTH} "
-            "characters without surrounding whitespace"
+            "characters without surrounding whitespace or NUL bytes"
         )
     return value
 
@@ -55,8 +56,8 @@ def _validated_claim(value: object, field: str) -> str:
 def _customer_name(display_name: str | None) -> str:
     if display_name is None:
         return _DEFAULT_NAME
-    if not isinstance(display_name, str):
-        raise IdentityValidationError("display_name must be a string")
+    if not isinstance(display_name, str) or "\x00" in display_name:
+        raise IdentityValidationError("display_name must be a string without NUL bytes")
     cleaned = display_name.strip()
     return cleaned[:_MAX_NAME_LENGTH] if cleaned else _DEFAULT_NAME
 

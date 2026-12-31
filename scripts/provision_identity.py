@@ -4,7 +4,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from app.db import get_session_factory, init_db
+from app.db import get_session_factory
 from app.services.identity import (
     IdentityError,
     provision_identity,
@@ -41,7 +41,6 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        init_db()
         with get_session_factory().begin() as session:
             if args.command == "link":
                 identity = provision_identity(

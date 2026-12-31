@@ -1,6 +1,7 @@
 # QB-001: Customer login and staff roles
 
-Status: Planned · Priority: P0 · Dependencies: None; QB-000 before Production release
+Status: In progress — part 1 under review; parts 2–3 pending · Priority: P0
+Dependencies: QB-000 before Production release. See [progress and remaining work](QB-001-PROGRESS.md).
 
 **Goal:** Customers see their own data; staff alone can use support/admin controls.
 
