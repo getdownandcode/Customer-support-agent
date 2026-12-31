@@ -1,5 +1,8 @@
 import { ApiError, createApi } from './api.js';
+import { createAuthUi } from './auth-ui.js';
 import {
+  clearConversationId,
+  conversationStorageKey,
   createSingleFlight,
   getOrCreateConversationId,
   reconcileRecoveredHistory,
@@ -7,6 +10,8 @@ import {
 import { createEl, replaceChildren } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import {
+  accountDisplayName,
+  authErrorCopy,
   formatDateTime,
   formatRs,
   messageView,
@@ -23,9 +28,13 @@ function getLocalStorage() {
 }
 
 const api = createApi((...args) => window.fetch(...args));
-const conversationId = getOrCreateConversationId(getLocalStorage());
 const preferences = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const sendGate = createSingleFlight();
+const logoutGate = createSingleFlight();
+const authUi = createAuthUi(document, {
+  footerDefaultText: 'QuickBite order support.',
+  footerDemoText: 'Local demo — demo customer only, no sign-in required.',
+});
 
 const chatLog = document.getElementById('chat-log');
 const chatEmpty = document.getElementById('chat-empty');
@@ -40,12 +49,19 @@ const chatRetry = document.getElementById('chat-retry');
 const sampleButtons = Array.from(document.querySelectorAll('[data-sample-question]'));
 
 const ordersList = document.getElementById('orders-list');
+const ordersSubtitle = document.getElementById('orders-subtitle');
 const ordersStatus = document.getElementById('orders-status');
 const ordersError = document.getElementById('orders-error');
 const ordersErrorMessage = document.getElementById('orders-error-message');
 const ordersRetry = document.getElementById('orders-retry');
 const ordersRefresh = document.getElementById('orders-refresh');
 
+let currentAuth = null;
+let conversationId = null;
+let activeConversationKey = null;
+let authRequest = 0;
+let authEpoch = 0;
+let historyRequest = 0;
 let historyReady = false;
 let knownMessages = [];
 let orders = [];
@@ -211,7 +227,173 @@ function showReloadControl(message) {
   chatLoadError.hidden = false;
 }
 
+function setOrdersPlaceholder(message, subtitle = '') {
+  if (ordersSubtitle) ordersSubtitle.textContent = subtitle;
+  replaceChildren(document, ordersList, [
+    createEl(document, 'p', { className: 'placeholder', text: message }),
+  ]);
+}
+
+function clearPrivateData({ preserveDraft = false } = {}) {
+  authEpoch += 1;
+  historyRequest += 1;
+  ordersRequest += 1;
+  historyReady = false;
+  knownMessages = [];
+  orders = [];
+  conversationId = null;
+  activeConversationKey = null;
+  setComposerEnabled(false);
+  replaceChildren(document, chatLog, []);
+  chatEmpty.hidden = true;
+  chatLoadError.hidden = true;
+  hideChatError();
+  setChatStatus('');
+  ordersError.hidden = true;
+  ordersStatus.textContent = '';
+  ordersRefresh.disabled = true;
+  ordersList.setAttribute('aria-busy', 'false');
+  replaceChildren(document, ordersList, []);
+  if (!preserveDraft) {
+    chatInput.value = '';
+    autoGrowInput();
+    syncSendButton();
+  }
+}
+
+function handleSessionExpired() {
+  api.clearAuth();
+  currentAuth = null;
+  clearPrivateData({ preserveDraft: true });
+  setOrdersPlaceholder('Sign in to see your orders.', 'Sign in required');
+  authUi.renderSignedOut({
+    title: 'Your session has expired',
+    message: 'Your session has expired. Sign in again to continue. Any unsent draft is still in the box.',
+    showRetry: true,
+  });
+}
+
+async function bootstrapAuth() {
+  const requestId = ++authRequest;
+  clearPrivateData({ preserveDraft: true });
+  authUi.renderLoading();
+  setChatStatus('Checking your session…', { active: true });
+  if (ordersSubtitle) ordersSubtitle.textContent = '';
+
+  try {
+    const auth = await api.getMe();
+    if (requestId !== authRequest) return;
+    if (!auth.authenticated) {
+      currentAuth = null;
+      setChatStatus('');
+      if (!auth.auth_configured) {
+        setOrdersPlaceholder('Orders are unavailable right now.', 'Sign-in unavailable');
+        authUi.renderUnavailable({
+          title: 'Sign-in is unavailable',
+          message: 'Account sign-in is not available right now. Please try again later.',
+          showRetry: true,
+          showSignIn: false,
+        });
+      } else {
+        setOrdersPlaceholder('Sign in to see your orders.', 'Sign in required');
+        authUi.renderSignedOut({
+          title: 'Sign in to QuickBite Support',
+          message: 'Sign in to view your orders and chat with support.',
+          loginUrl: auth.login_url,
+        });
+      }
+      return;
+    }
+
+    currentAuth = auth;
+    activeConversationKey = conversationStorageKey(auth);
+    conversationId = getOrCreateConversationId(getLocalStorage(), undefined, activeConversationKey);
+    authUi.renderAuthenticated(auth);
+    if (ordersSubtitle) {
+      ordersSubtitle.textContent = auth.local_demo ? 'Demo customer account' : accountDisplayName(auth);
+    }
+    void loadHistory();
+    void loadOrders();
+  } catch (error) {
+    if (requestId !== authRequest) return;
+    currentAuth = null;
+    setChatStatus('');
+    const status = error instanceof ApiError ? error.status : 0;
+    if (status === 401) {
+      setOrdersPlaceholder('Sign in to see your orders.', 'Sign in required');
+      authUi.renderSignedOut({
+        title: 'Your session has expired',
+        message: authErrorCopy(error),
+        showRetry: true,
+      });
+      return;
+    }
+    setOrdersPlaceholder('Orders are unavailable right now.', '');
+    authUi.renderUnavailable({
+      title: status === 503 ? 'Sign-in is unavailable' : 'Could not check your session',
+      message: authErrorCopy(error),
+      showRetry: true,
+      showSignIn: false,
+    });
+  }
+}
+
+async function handleSignOut() {
+  if (!currentAuth || currentAuth.local_demo) return;
+  authUi.clearError();
+  const outcome = await logoutGate.run(async () => {
+    authUi.setSignOutBusy(true);
+    try {
+      return await api.logout();
+    } finally {
+      authUi.setSignOutBusy(false);
+    }
+  });
+  if (!outcome.ran) return;
+
+  if (outcome.error) {
+    if (outcome.error instanceof ApiError && outcome.error.status === 401) {
+      const keyToClear = activeConversationKey;
+      currentAuth = null;
+      api.clearAuth();
+      clearConversationId(getLocalStorage(), keyToClear);
+      clearPrivateData({ preserveDraft: false });
+      setOrdersPlaceholder('Sign in to see your orders.', 'Sign in required');
+      authUi.renderSignedOut({
+        title: 'Your session has ended',
+        message: 'Your session has already expired. Sign in again to continue.',
+      });
+      return;
+    }
+    authUi.showError(authErrorCopy(outcome.error, { context: 'logout' }));
+    return;
+  }
+
+  if (!outcome.value?.ok) {
+    authUi.showError('Could not sign out. Please try again.');
+    return;
+  }
+
+  const keyToClear = activeConversationKey;
+  currentAuth = null;
+  api.clearAuth();
+  clearConversationId(getLocalStorage(), keyToClear);
+  clearPrivateData({ preserveDraft: false });
+  setOrdersPlaceholder('Sign in to see your orders.', 'Sign in required');
+  authUi.renderSignedOut({
+    title: 'You have signed out',
+    message: 'Sign in again whenever you need help with an order.',
+  });
+}
+
 async function loadHistory() {
+  if (!currentAuth || !conversationId) {
+    void bootstrapAuth();
+    return;
+  }
+  const requestId = ++historyRequest;
+  const epoch = authEpoch;
+  const activeId = conversationId;
   historyReady = false;
   setComposerEnabled(false);
   chatLoadError.hidden = true;
@@ -223,27 +405,42 @@ async function loadHistory() {
   chatLog.appendChild(loading);
 
   try {
-    const history = await api.getHistory(conversationId);
+    const history = await api.getHistory(activeId);
+    if (requestId !== historyRequest || epoch !== authEpoch) return;
     renderHistoryList(history);
     historyReady = true;
     setChatStatus('');
   } catch (error) {
+    if (requestId !== historyRequest || epoch !== authEpoch) return;
+    if (error instanceof ApiError && error.status === 401) {
+      handleSessionExpired();
+      return;
+    }
     replaceChildren(document, chatLog, []);
-    chatLoadErrorMessage.textContent = errorText(error);
+    chatLoadErrorMessage.textContent =
+      error instanceof ApiError && error.status === 403 ? authErrorCopy(error) : errorText(error);
     chatRetry.textContent = 'Try again';
     chatLoadError.hidden = false;
     setChatStatus('');
   } finally {
-    setComposerEnabled(historyReady);
+    if (requestId === historyRequest && epoch === authEpoch) {
+      setComposerEnabled(historyReady && Boolean(currentAuth));
+    }
   }
 }
 
-async function recoverAfterAmbiguousError(error, previousHistory, sentMessage) {
+async function recoverAfterAmbiguousError(error, previousHistory, sentMessage, epoch, activeId) {
   setChatStatus('Checking whether your message was saved…', { active: true });
   let fresh;
   try {
-    fresh = await api.getHistory(conversationId);
-  } catch {
+    fresh = await api.getHistory(activeId);
+    if (epoch !== authEpoch) return { shouldFocusInput: false };
+  } catch (recoveryError) {
+    if (epoch !== authEpoch) return { shouldFocusInput: false };
+    if (recoveryError instanceof ApiError && recoveryError.status === 401) {
+      handleSessionExpired();
+      return { shouldFocusInput: false };
+    }
     historyReady = false;
     const message =
       `${errorText(error)} We could not check your conversation history to confirm whether it was saved. Reload the conversation before sending again to avoid duplicate actions.`;
@@ -300,7 +497,7 @@ async function recoverAfterAmbiguousError(error, previousHistory, sentMessage) {
 
 async function handleSubmit(event) {
   event.preventDefault();
-  if (!historyReady) return;
+  if (!historyReady || !currentAuth || !conversationId) return;
   const message = chatInput.value.trim();
   if (!message) {
     showChatError('Type a message before sending.');
@@ -309,16 +506,20 @@ async function handleSubmit(event) {
   }
 
   const previousHistory = knownMessages.slice();
+  const epoch = authEpoch;
+  const activeId = conversationId;
   hideChatError();
   const outcome = await sendGate.run(async () => {
     setComposerEnabled(false);
     setChatStatus('Sending your message…', { active: true });
     try {
-      const response = await api.streamChat(conversationId, message, {
+      const response = await api.streamChat(activeId, message, {
         onStatus: (statusMessage) => {
+          if (epoch !== authEpoch) return;
           setChatStatus(sanitizeStatusMessage(statusMessage), { active: true });
         },
       });
+      if (epoch !== authEpoch) return { shouldFocusInput: false };
       appendMessage({ role: 'user', content: message, meta_json: {} });
       appendMessage({
         role: 'assistant',
@@ -339,19 +540,29 @@ async function handleSubmit(event) {
       }
       return { shouldFocusInput: false };
     } catch (error) {
+      if (epoch !== authEpoch) return { shouldFocusInput: false };
+      if (error instanceof ApiError && error.status === 401) {
+        handleSessionExpired();
+        return { shouldFocusInput: false };
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        setChatStatus('Message not sent.');
+        showChatError(authErrorCopy(error));
+        return { shouldFocusInput: true };
+      }
       if (error instanceof ApiError && error.ambiguous) {
-        return await recoverAfterAmbiguousError(error, previousHistory, message);
+        return await recoverAfterAmbiguousError(error, previousHistory, message, epoch, activeId);
       }
       setChatStatus('Message not sent.');
       showChatError(errorText(error));
       return { shouldFocusInput: true };
     } finally {
-      setComposerEnabled(historyReady);
+      setComposerEnabled(historyReady && Boolean(currentAuth));
     }
   });
 
   if (!outcome.ran) return;
-  if (outcome.value?.shouldFocusInput) {
+  if (outcome.value?.shouldFocusInput && currentAuth) {
     chatInput.focus();
   }
 }
@@ -436,7 +647,9 @@ function renderOrders() {
 }
 
 async function loadOrders({ refreshing = false } = {}) {
+  if (!currentAuth) return;
   const requestId = ++ordersRequest;
+  const epoch = authEpoch;
   ordersError.hidden = true;
   ordersRefresh.disabled = true;
   ordersList.setAttribute('aria-busy', 'true');
@@ -449,19 +662,24 @@ async function loadOrders({ refreshing = false } = {}) {
 
   try {
     const fresh = await api.listOrders();
-    if (requestId !== ordersRequest) return;
+    if (requestId !== ordersRequest || epoch !== authEpoch) return;
     orders = fresh;
     renderOrders();
     ordersStatus.textContent = refreshing && fresh.length ? 'Orders updated.' : '';
   } catch (error) {
-    if (requestId !== ordersRequest) return;
+    if (requestId !== ordersRequest || epoch !== authEpoch) return;
+    if (error instanceof ApiError && error.status === 401) {
+      handleSessionExpired();
+      return;
+    }
     if (orders.length === 0) replaceChildren(document, ordersList, []);
-    ordersErrorMessage.textContent = errorText(error);
+    ordersErrorMessage.textContent =
+      error instanceof ApiError && error.status === 403 ? authErrorCopy(error) : errorText(error);
     ordersError.hidden = false;
     ordersStatus.textContent = '';
   } finally {
-    if (requestId === ordersRequest) {
-      ordersRefresh.disabled = false;
+    if (requestId === ordersRequest && epoch === authEpoch) {
+      ordersRefresh.disabled = !currentAuth;
       ordersList.setAttribute('aria-busy', 'false');
     }
   }
@@ -497,6 +715,11 @@ ordersRefresh.addEventListener('click', () => {
 ordersRetry.addEventListener('click', () => {
   void loadOrders({ refreshing: orders.length > 0 });
 });
+authUi.signOutButton?.addEventListener('click', () => {
+  void handleSignOut();
+});
+authUi.retryButton?.addEventListener('click', () => {
+  void bootstrapAuth();
+});
 
-void loadHistory();
-void loadOrders();
+void bootstrapAuth();

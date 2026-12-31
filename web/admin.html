@@ -19,8 +19,11 @@
           </div>
         </div>
         <nav class="site-nav" aria-label="Primary">
-          <span class="demo-chip">Local demo</span>
+          <span id="demo-chip" class="demo-chip" hidden>Local demo</span>
+          <span id="account-name" class="account-name" hidden></span>
           <a class="nav-link" href="index.html">Support chat</a>
+          <a id="sign-in-link" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
+          <button id="sign-out-button" class="button button--quiet button--compact" type="button" hidden>Sign out</button>
         </nav>
       </div>
     </header>
@@ -34,13 +37,24 @@
             human follow-up.
           </p>
         </div>
-        <button id="refresh-lists" class="button button--quiet" type="button">Refresh lists</button>
+        <button id="refresh-lists" class="button button--quiet" type="button" disabled>Refresh lists</button>
       </div>
+
+      <section id="auth-panel" class="auth-panel" aria-live="polite" hidden>
+        <p id="auth-panel-title" class="auth-panel__title"></p>
+        <p id="auth-panel-message" class="auth-panel__message"></p>
+        <div class="auth-panel__actions">
+          <a id="auth-panel-signin" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
+          <a id="auth-panel-home" class="button button--quiet button--compact" href="index.html" hidden>Back to support chat</a>
+          <button id="auth-panel-retry" class="button button--quiet button--compact" type="button" hidden>Try again</button>
+        </div>
+      </section>
+      <div id="auth-error" class="feedback feedback--error" role="alert" hidden></div>
 
       <div id="admin-feedback" class="feedback feedback--success" role="status" aria-live="polite" hidden></div>
       <div id="admin-error" class="feedback feedback--error" role="alert" hidden></div>
 
-      <div class="admin-grid">
+      <div id="admin-grid" class="admin-grid" hidden>
         <section class="admin-column" aria-labelledby="refunds-title">
           <div class="admin-column__header">
             <h2 id="refunds-title">Pending refunds</h2>
@@ -70,7 +84,7 @@
     </main>
 
     <footer class="site-footer">
-      <p>Local demo — decisions update the shared demo database.</p>
+      <p id="site-footer-text">QuickBite admin review.</p>
     </footer>
 
     <script type="module" src="admin.js"></script>

@@ -169,9 +169,10 @@ a {
 
 .site-header__inner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
   max-width: var(--container-max);
   margin: 0 auto;
   padding: var(--space-3) var(--space-4);
@@ -214,8 +215,19 @@ a {
 
 .site-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
+}
+
+.account-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--color-ink);
 }
 
 .demo-chip {
@@ -930,6 +942,12 @@ h3 {
   background-color: var(--color-secondary);
 }
 
+.button--compact {
+  min-height: 32px;
+  padding: 6px 14px;
+  font-size: 0.8125rem;
+}
+
 .button--destructive {
   background-color: #ffffff;
   border-color: var(--color-destructive-border);
@@ -971,6 +989,48 @@ h3 {
   border-color: var(--color-success-border);
   color: var(--color-success);
   font-weight: 500;
+}
+
+/* Auth panel */
+.auth-panel {
+  margin: var(--space-4) var(--space-4) 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.admin-workspace > .auth-panel {
+  margin: 0;
+  background-color: var(--color-card);
+}
+
+.auth-panel__title {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  line-height: 1.3;
+}
+
+.auth-panel__message {
+  font-size: 0.875rem;
+  color: var(--color-body);
+  line-height: 1.5;
+  max-width: 62ch;
+}
+
+.auth-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+a.button {
+  text-decoration: none;
 }
 
 /* Orders sidebar */

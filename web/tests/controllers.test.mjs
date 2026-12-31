@@ -55,7 +55,25 @@ function parseBody(call) {
   return call.rawBody ? JSON.parse(call.rawBody) : null;
 }
 
-async function loadController({ script, htmlFile, caseId, responder, storage, storageThrows = false }) {
+const localDemoAuthMe = {
+  authenticated: true,
+  local_demo: true,
+  role: 'staff',
+  customer: { id: 1, name: 'Demo Customer' },
+  csrf_token: null,
+  login_url: '/auth/login',
+  auth_configured: false,
+};
+
+async function loadController({
+  script,
+  htmlFile,
+  caseId,
+  responder,
+  storage,
+  storageThrows = false,
+  authMe = localDemoAuthMe,
+}) {
   const html = await readFile(path.join(webRoot, htmlFile), 'utf8');
   const document = createFakeDocument(html);
   const calls = [];
@@ -65,8 +83,12 @@ async function loadController({ script, htmlFile, caseId, responder, storage, st
       method: options.method || 'GET',
       headers: options.headers || {},
       rawBody: options.body,
+      cache: options.cache,
     };
     calls.push(call);
+    if (url === '/api/auth/me' && authMe !== undefined) {
+      return jsonResponse(authMe);
+    }
     const result = await responder(call, calls);
     if (result instanceof Error) throw result;
     return result;
@@ -202,8 +224,11 @@ test('chat controller restores history with formatted Markdown, literal user tex
 
   assert.deepEqual(
     calls.map((call) => call.url).sort(),
-    ['/api/chat/conv-ui-1', '/api/orders']
+    ['/api/auth/me', '/api/chat/conv-ui-1', '/api/orders']
   );
+  assert.equal(document.getElementById('demo-chip').hidden, false);
+  assert.equal(document.getElementById('admin-link').hidden, false);
+  assert.equal(document.getElementById('sign-out-button').hidden, true);
   const log = document.getElementById('chat-log');
   // User message stays literal plain text (no <strong> element).
   assert.equal(log.children[0].querySelectorAll('strong').length, 0);
