@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite"
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     llm_api_key: SecretStr = SecretStr("")
-    llm_model: str = "gemini-helium"
+    llm_model: str = "gemini-2.5-flash"
     embedding_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     embedding_api_key: SecretStr = SecretStr("")
     embedding_model: str = "gemini-embedding-001"

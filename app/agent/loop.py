@@ -109,6 +109,7 @@ EXPLICIT_DENIALS = frozenset(
         "skip",
         "leave it",
         "nahi",
+        "nahi rehne do",
         "nahi chahiye",
         "mat karo",
         "mat kardo",
@@ -465,7 +466,6 @@ def run_agent(
 ) -> ChatResponse:
     """Persist turns and pending confirmations; execute at most 5 tools per turn."""
     cleaned_conversation, cleaned_message = _validate_inputs(customer_id, conversation_id, message)
-    llm_client = llm if llm is not None else OpenAICompatibleClient()
     max_calls = min(get_settings().max_tool_calls, MAX_TOOL_CALLS_CAP)
 
     with session_scope(session) as db:
@@ -544,6 +544,7 @@ def run_agent(
         attempted_calls = 0
         exhausted = False
         reply = ""
+        llm_client = llm if llm is not None else OpenAICompatibleClient()
 
         while True:
             assistant_response = llm_client.complete(llm_messages, TOOL_SCHEMAS)

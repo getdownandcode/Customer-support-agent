@@ -488,16 +488,48 @@ def test_openai_client_rejects_nonretryable_and_malformed_responses():
             http_client.close()
 
 
-def test_run_agent_without_llm_key_fails_before_persisting(monkeypatch, session: Session):
+def test_run_agent_without_llm_key_rolls_back_with_callers_transaction(
+    monkeypatch, session: Session
+):
     get_settings.cache_clear()
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.setenv("LLM_MODEL", "chat-model")
 
     with pytest.raises(LLMConfigurationError):
-        run_agent(1, "no-key", "Hello", session=session)
+        with session.begin_nested():
+            run_agent(1, "no-key", "Hello", session=session)
 
     assert _conversation_messages(session, 1, "no-key") == []
     get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "retry_after,expected_delays",
+    [("2", [2]), ("120", []), (" 120 ", []), ("Wed, 01 Jan 2031 00:00:00 GMT", [])],
+)
+def test_rate_limit_retry_is_bounded_and_retains_status(monkeypatch, retry_after, expected_delays):
+    delays = []
+    monkeypatch.setattr("app.agent.llm.time.sleep", delays.append)
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429, headers={"Retry-After": retry_after}, json={"error": "busy"}
+            )
+        )
+    ) as http_client:
+        client = OpenAICompatibleClient(
+            base_url="https://llm.example/v1",
+            api_key="fake-key",
+            model="fake-model",
+            http_client=http_client,
+            max_retries=1,
+        )
+        with pytest.raises(LLMRequestError) as error:
+            client.complete([{"role": "user", "content": "Hello"}], [])
+    assert error.value.status_code == 429
+    assert error.value.retry_after == (int(retry_after) if retry_after.strip().isdigit() else None)
+    assert delays == expected_delays
+    assert "fake-key" not in str(error.value)
 
 
 # --- Sources grounding & policy lookup ---

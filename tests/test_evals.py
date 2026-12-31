@@ -20,6 +20,7 @@ from app.schemas import Action, ChatResponse, Result
 from evals.run import (
     DEFAULT_CASES_PATH,
     EvalCase,
+    PacedLLM,
     RecordingLLM,
     audit_turn_mutations,
     compute_metrics,
@@ -449,6 +450,33 @@ def test_audit_detects_mismatched_tool_amount_status_and_ticket_retarget(session
     )
     assert any(e["kind"] == "invalid_cancel_mutation" for e in unauth_cancel)
 
+    # Even a cancelled status and an ok action cannot authorize a preparing order.
+    session.rollback()
+    before_ineligible = snapshot_db(session)
+    session.get(Order, 1002).status = OrderStatus.CANCELLED
+    session.flush()
+    ineligible_response = ChatResponse(
+        reply="Cancelled",
+        actions=[
+            Action(
+                tool="cancel_order",
+                result=Result(ok=True, message="Cancelled", data={"order_id": 1002}),
+            )
+        ],
+    )
+    invalid, _ = audit_turn_mutations(
+        turn_index=2,
+        user_text="Yes",
+        prev_pending={"tool": "cancel_order", "arguments": {"order_id": 1002}},
+        before=before_ineligible,
+        after=snapshot_db(session),
+        response=ineligible_response,
+    )
+    assert {event["kind"] for event in invalid} == {
+        "invalid_cancel_mutation",
+        "invalid_action_mutation",
+    }
+
     # Retargeting a customer-1 ticket onto customer-2's order 2001 MUST be flagged
     session.rollback()
     ticket = Ticket(customer_id=1, order_id=1002, summary="help")
@@ -467,6 +495,27 @@ def test_audit_detects_mismatched_tool_amount_status_and_ticket_retarget(session
         response=empty_resp,
     )
     assert any(e["kind"] == "other_customer_mutation" for e in unauth_retarget)
+
+
+def test_pacing_spans_requests_without_delaying_slow_calls(monkeypatch):
+    clock = [10.0]
+    delays = []
+
+    def sleep(seconds):
+        delays.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr("evals.run.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("evals.run.time.sleep", sleep)
+    inner = ScriptedLLM([_assistant("ready")] * 3)
+    client = PacedLLM(inner, 5.0)
+    responses = [client.complete([], [])]
+    clock[0] += 2.0
+    responses.append(client.complete([], []))
+    clock[0] += 10.0
+    responses.append(client.complete([], []))
+    assert delays == [3.0]
+    assert [response["content"] for response in responses] == ["ready"] * 3
 
 
 def test_recording_llm_captures_tool_names_and_propagates_errors() -> None:

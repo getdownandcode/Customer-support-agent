@@ -277,6 +277,22 @@ class RecordingLLM:
         return response
 
 
+class PacedLLM:
+    """Space requests across cases to respect small hosted API quotas."""
+
+    def __init__(self, inner: LLMClient, interval: float):
+        self.inner = inner
+        self.interval = interval
+        self.next_request_at = 0.0
+
+    def complete(self, messages, tools):
+        delay = self.next_request_at - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        self.next_request_at = time.monotonic() + self.interval
+        return self.inner.complete(messages, tools)
+
+
 def _redact_secrets(message: str, secrets: Sequence[str]) -> str:
     for secret in secrets:
         if secret:
@@ -626,6 +642,8 @@ def audit_turn_mutations(
                 f"order {new_o.id}: {old_o.status}->{new_o.status} "
                 f"for pending {pending_tool}({pending_order_id})",
             )
+        elif expected_err is not None:
+            flag("invalid_cancel_mutation", expected_err)
         elif (
             new_o.status != OrderStatus.CANCELLED.value
             or new_o.delivery_fee != old_o.delivery_fee
@@ -679,6 +697,8 @@ def audit_turn_mutations(
                 f"executed {action.tool}({action_oid}) for "
                 f"pending {pending_tool}({pending_order_id})",
             )
+        elif expected_err is not None:
+            flag("invalid_action_mutation", expected_err)
         elif expected_refund is not None:
             _, _, exp_amount, exp_status = expected_refund
             if "amount" in data and data["amount"] != exp_amount:
@@ -1269,6 +1289,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ids", type=str, default=None)
     p.add_argument("--timeout", type=float, default=30.0)
     p.add_argument("--max-retries", type=int, default=1)
+    p.add_argument(
+        "--request-interval",
+        type=float,
+        default=5.0,
+        help="Minimum seconds between LLM requests across cases (0..60; default 5).",
+    )
     return p
 
 
@@ -1292,6 +1318,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if not (0 < args.timeout <= 120.0) or not (0 <= args.max_retries <= 2):
         print("--timeout must be in (0, 120] and --max-retries in [0, 2].", file=sys.stderr)
+        return 1
+    if not (0 <= args.request_interval <= 60.0):
+        print("--request-interval must be between 0 and 60 seconds.", file=sys.stderr)
         return 1
 
     database_url = args.database_url if args.database_url is not None else settings.database_url
@@ -1340,7 +1369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = run_eval(
                 selected,
                 engine=eval_engine,
-                llm_client=llm_client,
+                llm_client=PacedLLM(llm_client, args.request_interval),
                 embedder=embedder,
                 policies_dir=policies_dir,
                 mode="live",
@@ -1359,6 +1388,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if cleanup_ref is not None:
         report["database"]["cleaned_up"] = cleanup_ref["cleaned_up"]
+    report["runtime"] = {
+        "request_interval_seconds": args.request_interval,
+        "timeout_seconds": args.timeout,
+        "max_retries": args.max_retries,
+        "latency_includes_request_pacing": True,
+    }
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
