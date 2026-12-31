@@ -8,85 +8,93 @@
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
+
     <header class="site-header">
-      <div class="brand">
-        <span class="brand__mark" aria-hidden="true">QB</span>
-        <div class="brand__text">
-          <p class="brand__name">QuickBite</p>
-          <p class="brand__tagline">Support</p>
+      <div class="site-header__inner">
+        <div class="brand">
+          <span class="brand__mark" aria-hidden="true">QB</span>
+          <div>
+            <p class="brand__name">QuickBite</p>
+            <p class="brand__scope">Order support</p>
+          </div>
         </div>
+        <nav class="site-nav" aria-label="Primary">
+          <span class="demo-chip">Local demo</span>
+          <a class="nav-link" href="admin.html">Admin</a>
+        </nav>
       </div>
-      <nav class="site-nav" aria-label="Primary">
-        <span class="demo-badge">Local demo</span>
-        <a class="nav-link" href="admin.html">Admin</a>
-      </nav>
     </header>
 
-    <main id="main" class="layout">
-      <section class="panel chat-panel" aria-labelledby="chat-title">
-        <div class="panel__header">
-          <p class="eyebrow">Customer care</p>
+    <main id="main" class="workspace">
+      <section class="chat-workspace" aria-labelledby="chat-title">
+        <div class="workspace-header">
           <h1 id="chat-title">How can we help?</h1>
-          <p class="muted">
-            Ask about an order or a QuickBite policy. Answers show their sources and any
-            action taken.
+          <p class="lead">
+            Ask about an order or a QuickBite policy. Every reply lists its policy sources
+            and any confirmed action.
           </p>
         </div>
 
-        <div id="chat-load-error" class="feedback feedback--error" role="alert" hidden>
-          <p id="chat-load-error-message"></p>
-          <button id="chat-retry" class="button button--quiet" type="button">Try again</button>
-        </div>
+        <div class="chat-surface">
+          <div id="chat-load-error" class="feedback feedback--error" role="alert" hidden>
+            <p id="chat-load-error-message"></p>
+            <button id="chat-retry" class="button button--quiet" type="button">Try again</button>
+          </div>
 
-        <div id="chat-empty" class="empty-state" hidden>
-          <p class="empty-state__title">No messages yet</p>
-          <p class="muted">Ask a question below or pick one of the examples to get started.</p>
-        </div>
+          <div id="chat-empty" class="empty-state" hidden>
+            <p class="empty-state__title">No messages yet</p>
+            <p class="muted">Type a question below or pick a prompt to get started.</p>
+          </div>
 
-        <div
-          id="chat-log"
-          class="chat-log"
-          role="log"
-          aria-live="polite"
-          aria-label="Conversation"
-          aria-relevant="additions text"
-        ></div>
+          <div
+            id="chat-log"
+            class="chat-log"
+            role="log"
+            aria-live="polite"
+            aria-label="Conversation"
+            aria-relevant="additions text"
+          ></div>
 
-        <div class="samples" aria-labelledby="samples-title">
-          <h2 id="samples-title" class="samples__title">Try a question</h2>
-          <div class="samples__list">
-            <button class="sample-button" type="button" data-sample-question>Where's my order?</button>
-            <button class="sample-button" type="button" data-sample-question>Cancel my latest order</button>
-            <button class="sample-button" type="button" data-sample-question>I got the wrong item</button>
-            <button class="sample-button" type="button" data-sample-question>My food arrived cold</button>
-            <button class="sample-button" type="button" data-sample-question>Why was I charged a delivery fee?</button>
-            <button class="sample-button" type="button" data-sample-question>My coupon didn't work</button>
+          <div class="samples" aria-labelledby="samples-title">
+            <h2 id="samples-title" class="samples__title">Common questions</h2>
+            <div class="samples__list">
+              <button class="sample-button" type="button" data-sample-question>Where's my order?</button>
+              <button class="sample-button" type="button" data-sample-question>Cancel my latest order</button>
+              <button class="sample-button" type="button" data-sample-question>I got the wrong item</button>
+              <button class="sample-button" type="button" data-sample-question>My food arrived cold</button>
+              <button class="sample-button" type="button" data-sample-question>Why was I charged a delivery fee?</button>
+              <button class="sample-button" type="button" data-sample-question>My coupon didn't work</button>
+            </div>
+          </div>
+
+          <div class="composer-dock">
+            <form id="chat-form" class="composer" novalidate>
+              <label class="sr-only" for="chat-input">Message</label>
+              <textarea
+                id="chat-input"
+                class="composer__input"
+                name="message"
+                rows="2"
+                maxlength="4000"
+                placeholder="Ask about an order, refund, or policy…"
+                aria-describedby="chat-hint"
+              ></textarea>
+              <button id="chat-send" class="button button--primary" type="submit">Send</button>
+            </form>
+            <div class="composer__meta">
+              <p id="chat-hint" class="hint">Enter to send, Shift+Enter for a new line.</p>
+              <p id="chat-status" class="status-line" role="status" aria-live="polite"></p>
+            </div>
+            <div id="chat-error" class="feedback feedback--error" role="alert" hidden></div>
           </div>
         </div>
-
-        <form id="chat-form" class="composer" novalidate>
-          <label class="sr-only" for="chat-input">Message</label>
-          <textarea
-            id="chat-input"
-            class="composer__input"
-            name="message"
-            rows="2"
-            maxlength="4000"
-            placeholder="Type your message…"
-            aria-describedby="chat-hint"
-          ></textarea>
-          <button id="chat-send" class="button button--primary" type="submit">Send</button>
-        </form>
-        <p id="chat-hint" class="hint">Press Enter to send, Shift+Enter for a new line.</p>
-        <p id="chat-status" class="status-line" role="status" aria-live="polite"></p>
-        <div id="chat-error" class="feedback feedback--error" role="alert" hidden></div>
       </section>
 
-      <aside class="panel orders-panel" aria-labelledby="orders-title">
-        <div class="panel__header panel__header--row">
+      <aside class="orders-sidebar" aria-labelledby="orders-title">
+        <div class="orders-sidebar__header">
           <div>
-            <p class="eyebrow">Demo customer</p>
             <h2 id="orders-title">Your orders</h2>
+            <p class="orders-sidebar__subtitle">Demo customer account</p>
           </div>
           <button id="orders-refresh" class="button button--quiet" type="button">Refresh</button>
         </div>
@@ -100,7 +108,7 @@
     </main>
 
     <footer class="site-footer">
-      <p>Local demo · Demo customer only · No sign-in needed</p>
+      <p>Local demo — demo customer only, no sign-in required.</p>
     </footer>
 
     <script type="module" src="app.js"></script>

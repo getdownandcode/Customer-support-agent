@@ -1,6 +1,7 @@
 import { createApi } from './api.js';
 import { createSingleFlight, getOrCreateConversationId } from './core.js';
 import { createEl, replaceChildren } from './dom.js';
+import { renderMarkdown } from './markdown.js';
 import {
   formatDateTime,
   formatRs,
@@ -77,7 +78,11 @@ function renderSources(view) {
     if (source.content) {
       const details = createEl(document, 'details', { className: 'source-item__details' });
       details.appendChild(createEl(document, 'summary', { text: 'View policy excerpt' }));
-      details.appendChild(createEl(document, 'p', { className: 'source-item__excerpt', text: source.content }));
+      details.appendChild(
+        renderMarkdown(document, source.content, {
+          className: 'md md--excerpt source-item__excerpt',
+        })
+      );
       item.appendChild(details);
     }
     list.appendChild(item);
@@ -119,10 +124,14 @@ function renderMessage(rawMessage) {
   const meta = createEl(document, 'header', { className: 'message__meta' });
   meta.appendChild(createEl(document, 'span', { className: 'message__author', text: view.label }));
   article.appendChild(meta);
-  article.appendChild(createEl(document, 'p', { className: 'message__body', text: view.content }));
   if (view.role === 'assistant') {
+    article.appendChild(
+      renderMarkdown(document, view.content, { className: 'md message__markdown' })
+    );
     if (view.sources.length) article.appendChild(renderSources(view));
     if (view.actions.length) article.appendChild(renderActions(view));
+  } else {
+    article.appendChild(createEl(document, 'p', { className: 'message__body', text: view.content }));
   }
   return article;
 }
