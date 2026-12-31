@@ -203,9 +203,13 @@ class OpenAICompatibleClient:
                     message = _redact_secret("LLM API connection failed.", secret)
                     raise LLMRequestError(message) from exc
 
-                header = response.headers.get("Retry-After", "")
+                header = response.headers.get("Retry-After", "").strip()
                 retry_after = int(header) if header.isascii() and header.isdigit() else None
-                if response.status_code in RETRYABLE_STATUS_CODES and attempt + 1 < attempts:
+                if (
+                    response.status_code in RETRYABLE_STATUS_CODES
+                    and attempt + 1 < attempts
+                    and (not header or retry_after is not None)
+                ):
                     delay = retry_after if retry_after is not None else 2**attempt
                     # Longer waits belong to the caller; never retry earlier than requested.
                     if delay <= 5:

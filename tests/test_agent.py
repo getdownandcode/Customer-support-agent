@@ -503,7 +503,10 @@ def test_run_agent_without_llm_key_rolls_back_with_callers_transaction(
     get_settings.cache_clear()
 
 
-@pytest.mark.parametrize("retry_after,expected_delays", [("2", [2]), ("120", [])])
+@pytest.mark.parametrize(
+    "retry_after,expected_delays",
+    [("2", [2]), ("120", []), (" 120 ", []), ("Wed, 01 Jan 2031 00:00:00 GMT", [])],
+)
 def test_rate_limit_retry_is_bounded_and_retains_status(monkeypatch, retry_after, expected_delays):
     delays = []
     monkeypatch.setattr("app.agent.llm.time.sleep", delays.append)
@@ -524,7 +527,7 @@ def test_rate_limit_retry_is_bounded_and_retains_status(monkeypatch, retry_after
         with pytest.raises(LLMRequestError) as error:
             client.complete([{"role": "user", "content": "Hello"}], [])
     assert error.value.status_code == 429
-    assert error.value.retry_after == int(retry_after)
+    assert error.value.retry_after == (int(retry_after) if retry_after.strip().isdigit() else None)
     assert delays == expected_delays
     assert "fake-key" not in str(error.value)
 

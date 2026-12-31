@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from app.agent.llm import LLMConfigurationError, LLMError
+from app.agent.llm import LLMConfigurationError, LLMError, LLMRequestError
 from app.api import admin, chat, orders
 from app.config import PROJECT_ROOT, get_settings
 from app.db import get_engine, init_db
@@ -57,8 +57,8 @@ def create_app() -> FastAPI:
     @app.exception_handler(LLMError)
     async def llm_error(_request: Request, error: LLMError):
         logger.warning("Support chat unavailable (%s).", type(error).__name__)
-        if getattr(error, "status_code", None) == 429:
-            seconds = getattr(error, "retry_after", None) or 30
+        if isinstance(error, LLMRequestError) and error.status_code == 429:
+            seconds = error.retry_after if error.retry_after is not None else 30
             return JSONResponse(
                 {"detail": f"Support chat is busy. Please retry in {seconds} seconds."},
                 503,
