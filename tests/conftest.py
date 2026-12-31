@@ -39,12 +39,18 @@ def engine() -> Iterator[Engine]:
         return
 
     target = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        "sqlite://",
+        connect_args={"check_same_thread": False, "autocommit": False},
+        poolclass=StaticPool,
     )
 
     @event.listens_for(target, "connect")
     def enable_foreign_keys(connection, _record):
+        # SQLite only applies this PRAGMA outside a transaction.
+        autocommit = connection.autocommit
+        connection.autocommit = True
         connection.execute("PRAGMA foreign_keys=ON")
+        connection.autocommit = autocommit
 
     Base.metadata.create_all(target)
     yield target

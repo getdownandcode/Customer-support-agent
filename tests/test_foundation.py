@@ -190,6 +190,14 @@ def test_injected_session_is_not_committed_by_session_scope(session: Session):
     assert session.get(Customer, 3) is None
 
 
+def test_released_savepoint_is_rolled_back_with_the_callers_transaction(session: Session):
+    with session.begin_nested():
+        session.add(Customer(id=3, name="Transient savepoint"))
+        session.flush()
+    session.rollback()
+    assert session.get(Customer, 3) is None
+
+
 def test_schema_initialization_is_idempotent(engine):
     init_db(engine)
     init_db(engine)
