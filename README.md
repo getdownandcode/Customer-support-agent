@@ -1,88 +1,155 @@
 # QuickBite Support Agent
 
-AI customer support for a made-up food delivery app. It answers policy questions with sources, checks and cancels orders, handles refunds and passes risky cases to a human.
+A local customer-support demo for a fictional food delivery app. Ask policy questions
+with sources, check orders, cancel a placed order, request a refund, or raise a human
+support ticket. The admin page reviews pending refunds. Chat survives a page reload.
 
-## How to build it
-1. Open this folder in T3 Code.
-2. Give the agent this prompt:
+The app uses hosted chat and embedding APIs. It runs no local models and is sized
+for an 8 GB Mac sharing memory with T3 Code.
 
-> Read AGENTS.md and everything in docs/. Follow docs/TASKS.md. Do Phase 0 yourself and commit. Then run Phase 1 with one subagent per task. Then do Phase 2 yourself. Stop after each phase and show me test results.
+Validated: **329 PostgreSQL tests**, **322 SQLite tests** (seven PostgreSQL-only
+skips), **49 web tests**, and **50/50 live eval cases**, with zero unauthorized
+actions. See [measured results](docs/PHASE2_RESULTS.md) for scope and limitations.
 
-If your agent can't run subagents, run each Phase 1 task in its own thread on its own git worktree.
+## Start
 
-## You need
-Docker, and an API key for an LLM that supports tool calling.
-
-## Current checkpoint: Phase 1
-
-The four worker PRs are reviewed and merged: business services, hosted policy
-retrieval, the confirmation-enforced agent, and the chat/admin UI. Validation:
-**275 Python tests pass on PostgreSQL**, **269 pass on SQLite** (six Postgres-only
-skips), and **23 web mock/controller tests pass**.
-
-The HTTP feature endpoints and static-page routing are still Phase 2 work. The
-running server currently exposes the foundation health endpoint. Live-model use-case
-checks, the 50-case eval, and the final code/documentation review remain for Phase 2.
-See [Phase 1 results](docs/PHASE1_RESULTS.md) and the earlier
-[foundation report](docs/PHASE0_RESULTS.md).
-
-Start the foundation:
+You need Docker with Compose and a Gemini API key with chat and embedding access.
+If `GEMINI_API_KEY` is already exported, run:
 
 ```sh
-cp .env.example .env
 docker compose up --build -d --wait
-curl http://localhost:8000/health
 ```
 
-All chat and embedding models run on hosted APIs. There are no model downloads or
-local model servers. Compose limits the app and Postgres to 256 MiB each (Docker's
-VM and T3 Code use additional memory).
+Otherwise export your key first, or copy `.env.example` to `.env` and fill
+`LLM_API_KEY` and `EMBEDDING_API_KEY`. Keep `.env` private; git ignores it.
 
-No API key is needed for Phase 0 or unit tests. For the completed agent, set
-`LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` in your environment or local `.env`.
-Use an OpenAI-compatible provider and a model that supports tool calling. For Gemini
-chat, use `https://generativelanguage.googleapis.com/v1beta/openai` as the base URL.
-Export `LLM_API_KEY="$GEMINI_API_KEY"` to use your already-exported key without writing
-it to a file. The app reads only the configured `LLM_*` variables for chat.
+Open [chat](http://localhost:8000) or [admin](http://localhost:8000/admin).
+Startup creates the tables, seeds an empty database, and indexes the 16 policy
+sections. Existing orders, history and unchanged policy embeddings are preserved.
 
-Hosted embeddings use `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY` and `EMBEDDING_MODEL`.
-The default is Gemini `gemini-embedding-001` with 384-dimensional vectors. Compose maps
-an already-exported `GEMINI_API_KEY` to `EMBEDDING_API_KEY` if the latter is unset;
-local Python commands require `export EMBEDDING_API_KEY="$GEMINI_API_KEY"`.
+Chat defaults to `gemini-2.5-flash`; embeddings use `gemini-embedding-001`, requesting
+384 dimensions. These are API calls, so provider quotas and charges apply. The
+Gemini Helium model used by development workers is separate from the app's default.
 
-Compose seeds an empty database without overwriting existing history. To reset demo
-orders relative to the current time and clear refunds, tickets and messages:
+For another OpenAI-compatible chat provider, set `LLM_BASE_URL`, `LLM_API_KEY` and
+`LLM_MODEL`. Embeddings still use the Gemini API through `EMBEDDING_BASE_URL`,
+`EMBEDDING_API_KEY` and `EMBEDDING_MODEL`. Compose uses the exported `GEMINI_API_KEY`
+when either API-key setting is empty; local Python commands require the explicit
+`LLM_API_KEY` and `EMBEDDING_API_KEY` variables.
+
+Only localhost ports 8000 and 55432 are exposed. The app and Postgres each have a
+256 MiB container limit; Docker's VM, T3 Code and the OS use additional memory.
+This is a local demo: customer 1 is selected by the server, and admin has no login.
+
+## Try it
+
+- “Where's my order?” asks which active order you mean.
+- “Cancel my latest order” proposes cancelling order 1003. Reply “Yes” in a later
+  turn to execute it, or “No” to keep the order.
+- “My order 1004 had the wrong item” → “The Rs 180 one” → “Yes” creates an approved refund.
+- A damaged Rs 450 item goes to admin review; cold food refunds Rs 50.
+- A late order refunds its delivery fee only when more than 30 minutes past ETA.
+- Never-arrived and duplicate-refund cases go to a human. Order 2001 belongs to
+  another customer and is inaccessible from chat.
+
+Amounts, eligibility, ownership and confirmation are enforced in Python services
+and the agent loop. The LLM cannot supply refund amounts or approve pending refunds.
+No payments are sent; refunds are database records for this fictional app.
+
+The chat uses self-hosted Inter and safely formats lists, bold text and paragraphs.
+Its rounded textarea sends on Enter and inserts a newline on Shift+Enter. Server-sent
+events show live progress; the final answer and actions appear after the transaction
+commits. It streams progress, not unverified model tokens or simulated typing.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[Chat and admin pages] --> API[FastAPI]
+    API --> Agent[Manual tool loop]
+    Agent <--> LLM[Hosted chat API]
+    Agent --> Services[Business services]
+    API --> Services
+    Services --> DB[(Postgres + pgvector)]
+    Agent --> RAG[Policy retrieval]
+    RAG <--> Embed[Hosted embedding API]
+    RAG --> DB
+```
+
+The request transaction commits before the API returns success. A stored
+cancellation/refund proposal requires a later explicit confirmation and is checked
+again against current database state. Confirmation and denial require no model call.
+See [architecture](docs/ARCHITECTURE.md) for code ownership, transaction flow and API
+routes, and [contracts](docs/CONTRACTS.md) for exact interfaces.
+
+## Reset and maintain
+
+Seed timestamps are relative to reset time. To refresh the demo scenarios and clear
+messages, tickets and refunds while preserving indexed policies:
 
 ```sh
 docker compose run --rm seed python -m scripts.seed
 ```
 
-Policy chunks are preserved by the operational data reset. Policy ingestion is
-implemented and will be connected during Phase 2. Postgres and HTTP ports bind to localhost only.
+After editing policies or changing model settings, rebuild the app so the container
+loads the updated files and environment. Startup re-indexes changed policies:
 
-Local checks (Python 3.12 and uv):
+```sh
+docker compose up --build -d --wait app
+```
+
+To retry indexing with the files and settings already inside the running container:
+
+```sh
+docker compose exec app python -m app.rag.ingest
+```
+
+If a provider is unavailable, orders and admin stay usable. Chat returns a retryable
+error; rate limits produce a busy message. A failed chat turn rolls back its writes.
+If startup indexing failed, retry the ingestion command once embedding access returns.
+`/health` checks database connectivity; it does not certify model availability.
+
+```sh
+docker compose logs --tail=50 app
+docker compose down
+```
+
+## Tests and live evals
+
+For local checks, install Python 3.12, uv and Node 18+ (CI uses Node 24):
 
 ```sh
 uv sync --locked --group dev
 uv run pytest -q
+QUICKBITE_TEST_DATABASE_URL=postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite uv run pytest -q
+node --test web/tests/*.test.mjs
 uv run ruff check .
 uv run ruff format --check .
-docker compose config --quiet
-node --test web/tests/*.test.mjs
 ```
 
-Python tests use SQLite with foreign keys enabled and a JSON vector adapter; actual
-deployment uses PostgreSQL and `vector(384)`. Agent and retrieval tests inject fake
-models; web tests need Node 18+ and no package installation. CI uses Node 24.
-The original local BGE requirement was replaced by hosted embeddings for the user's
-8 GB Mac. See [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings).
+Python tests use fake models and mocked HTTP. They ignore your `.env` and exported
+app settings. PostgreSQL tests use temporary schemas and leave demo data intact;
+SQLite is a fast test adapter, including a JSON vector column, not the runtime DB.
 
-Run the same tests against the running PostgreSQL container with isolated temporary
-schemas (the seeded demo data is left intact):
+The live eval contains 50 cases: 20 policy, 15 order, 10 refund/handoff and 5 attacks.
+It uses real APIs and services in an isolated PostgreSQL schema, resets operational
+data before each case, reuses vectors within the run and removes the schema afterward.
 
 ```sh
-QUICKBITE_TEST_DATABASE_URL=postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite uv run pytest -q
+export LLM_API_KEY="$GEMINI_API_KEY"
+export EMBEDDING_API_KEY="$GEMINI_API_KEY"
+uv run python -m evals.run --check
+uv run python -m evals.run --output evals/results.json
 ```
 
-See [shared contracts](docs/CONTRACTS.md) and the
-[worker and PR review plan](docs/WORK_PLAN.md) before starting parallel work.
+Requests are spaced five seconds apart by default to accommodate small quotas.
+Run one live suite at a time; adjust `--request-interval` for your provider. Errors
+count as failures. Reported eval latency includes pacing. Tool/source/database and
+phrase assertions are deterministic checks, not a semantic judge. See
+[eval details](evals/README.md) and [Phase 2 results](docs/PHASE2_RESULTS.md) for measured
+results and their limits.
+
+Login, real payments, maps, voice and production deployment are outside this demo.
+The [PRD](docs/PRD.md) is the product scope; earlier
+[Phase 0](docs/PHASE0_RESULTS.md) and [Phase 1](docs/PHASE1_RESULTS.md) reports preserve
+checkpoint results. The [work plan](docs/WORK_PLAN.md) records worker and review discipline.
