@@ -1,0 +1,88 @@
+# Database migrations
+
+QuickBite uses Alembic 1.x (locked in `uv.lock`) with explicit, frozen schema
+revisions under `migrations/versions/`. Historical revisions never import the
+mutable application model metadata or use autogenerate.
+
+## Files and entrypoints
+
+- `alembic.ini` points at `migrations/` for direct CLI use.
+- `migrations/env.py` uses an injected `config.attributes["connection"]` when
+  present, otherwise reads `DATABASE_URL` through application settings. Isolated
+  schema tests pass an engine/connection with `schema_translate_map`.
+- `app.db.upgrade_database(target=None)` / `app.db.init_db(engine=None)` are the
+  programmatic migration entrypoints for an engine or injected connection.
+- Local Docker copies `alembic.ini` and `migrations/` into the app image. Local
+  startup and `scripts.seed` apply migrations before using the database.
+- Hosted builds and cold starts never migrate. Explicit preparation
+  (`scripts.prepare_vercel`) applies migrations before seeding/indexing.
+
+```sh
+# Local or any database configured by DATABASE_URL
+uv run alembic current
+uv run alembic upgrade head
+
+# Hosted explicit setup (never run during a build/cold start)
+uv run --env-file .env.vercel.local python -m scripts.prepare_vercel
+uv run --env-file .env.vercel.local python -m scripts.prepare_vercel --check
+```
+
+## Fresh and legacy databases
+
+`0001_initial_schema` creates the original `customers`, `orders`, `order_items`,
+`refunds`, `tickets`, `messages` and `doc_chunks` schema (including the pgvector
+extension/column) on an empty database. If the pre-Alembic tables already exist,
+it validates the full baseline (tables, columns, types, nullability, primary/foreign
+keys, unique/check constraints and indexes) and adopts it without recreating or
+resetting data. A partial or incompatible legacy schema raises an error and is not
+stamped. Stamping an incompatible schema requires an explicit human decision outside
+these migrations.
+
+`0002_identity_sequence` adds `identities` and repairs the PostgreSQL
+`customers.id` sequence from `MAX(id)`. Explicit seeded IDs 1/2 therefore allocate
+the next new customer as ID 3 instead of colliding; `scripts.seed` also resyncs the
+sequence after inserting explicit demo IDs.
+
+Upgrades preserve existing customers, orders, order items, refunds, tickets,
+messages and policy vectors. Re-running migrations is idempotent. The destructive
+local `scripts.seed` reset still deletes operational data and now also clears
+`identities` before deleting customers, so it is not an upgrade path.
+
+Rollback notes: `downgrade 0001` drops baseline tables and their data;
+`downgrade 0002` drops the `identities` table. Back up before any downgrade; the
+application does not run downgrades automatically.
+
+## Identity mapping and provisioning
+
+`identities` has a unique `(issuer, subject)` pair, a foreign key to `customers`,
+and a server-controlled `role` (`customer` default or `staff`, check-constrained).
+It is not mapped to customer 1 automatically and never derives staff from
+browser/provider role claims.
+
+- `app.services.identity.resolve_identity(issuer, subject, display_name=None, session=None)`
+  is the interface for later verified OIDC routes: existing mappings resolve
+  unchanged; a first verified login gets a new customer and the `customer` role.
+  Concurrent duplicate inserts roll back their savepoint so no orphan customer
+  remains.
+- `provision_identity(issuer, subject, customer_id=..., staff=None, session=None)`
+  explicitly links an identity to an existing customer (including demo customer 1)
+  and grants/revokes staff only when asked. Linking to a different customer is
+  refused.
+- `set_staff_access(issuer, subject, staff=..., session=None)` grants/revokes staff
+  on an already-provisioned identity and refuses unknown identities.
+
+Terminal-only provisioning CLI (no HTTP route; applies migrations first):
+
+```sh
+uv run python -m scripts.provision_identity link \
+  --issuer https://issuer.example --subject owner-sub --customer-id 1 --staff
+uv run python -m scripts.provision_identity grant-staff \
+  --issuer https://issuer.example --subject staff-sub
+uv run python -m scripts.provision_identity revoke-staff \
+  --issuer https://issuer.example --subject staff-sub
+```
+
+For Docker: `docker compose exec app python -m scripts.provision_identity ...`.
+For hosted setup: `uv run --env-file .env.vercel.local python -m scripts.provision_identity ...`.
+Never share the shared demo password as a role; roles are enforced by the later
+auth layer.
