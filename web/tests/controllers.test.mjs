@@ -31,6 +31,26 @@ function detailResponse(detail, status) {
   return jsonResponse({ detail }, status);
 }
 
+function sseFrame(event, data) {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+function sseResponse(frames, { status = 200 } = {}) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const frame of frames) {
+        controller.enqueue(encoder.encode(frame));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
 function parseBody(call) {
   return call.rawBody ? JSON.parse(call.rawBody) : null;
 }
@@ -75,7 +95,7 @@ async function loadController({ script, htmlFile, caseId, responder, storage, st
 const sampleSource = {
   source: 'refunds.md',
   section: 'Cold food',
-  content: 'Cold food gets a flat Rs 50 refund.',
+  content: 'Cold food gets a flat **Rs 50** refund.',
   score: 0.9,
 };
 
@@ -117,14 +137,14 @@ function resultBody(ok, message, data = {}) {
   return { ok, message, data };
 }
 
-test('chat controller restores history, renders sources/actions as text and loads orders', async () => {
+test('chat controller restores history with formatted Markdown, literal user text, sources and orders', async () => {
   const hostile = '<img src=x onerror=alert(1)>';
   const history = [
     {
       id: 1,
       conversation_id: 'conv-ui-1',
       role: 'user',
-      content: 'My food arrived cold',
+      content: '**Not bold** for user input',
       meta_json: {},
       created_at: '2026-12-31T09:00:00Z',
     },
@@ -132,7 +152,12 @@ test('chat controller restores history, renders sources/actions as text and load
       id: 2,
       conversation_id: 'conv-ui-1',
       role: 'assistant',
-      content: `Reply with markup ${hostile}`,
+      content: [
+        `Reply with markup ${hostile}`,
+        '',
+        '1. **Order #1003** — Placed',
+        '2. **Order #1004** — Delivered',
+      ].join('\n'),
       meta_json: {
         sources: [
           sampleSource,
@@ -180,8 +205,18 @@ test('chat controller restores history, renders sources/actions as text and load
     ['/api/chat/conv-ui-1', '/api/orders']
   );
   const log = document.getElementById('chat-log');
-  const assistantText = log.children[1].textContent;
+  // User message stays literal plain text (no <strong> element).
+  assert.equal(log.children[0].querySelectorAll('strong').length, 0);
+  assert.match(log.children[0].textContent, /\*\*Not bold\*\* for user input/);
+
+  const assistantNode = log.children[1];
+  const assistantText = assistantNode.textContent;
   assert.match(assistantText, /Reply with markup <img src=x onerror=alert\(1\)>/);
+  assert.equal(assistantNode.querySelectorAll('img').length, 0);
+  assert.equal(assistantNode.querySelectorAll('ol').length, 1);
+  assert.equal(assistantNode.querySelectorAll('ol')[0].querySelectorAll('li').length, 2);
+  assert.ok(assistantNode.querySelectorAll('strong').some((el) => el.textContent === 'Order #1003'));
+  assert.ok(assistantNode.querySelectorAll('strong').some((el) => el.textContent === 'Rs 50'));
   assert.match(assistantText, /refunds\.md · Cold food/);
   assert.match(assistantText, /delivery\.md · Delivery fee <b>rules<\/b>/);
   assert.match(assistantText, /Refund request/);
@@ -190,12 +225,17 @@ test('chat controller restores history, renders sources/actions as text and load
   assert.match(assistantText, /Amount Rs 450/);
   assert.match(assistantText, /Refund status: Pending/);
   assert.match(assistantText, /Refund request created and pending review\./);
-  assert.equal(log.children[1]._innerHTMLTouched, false);
+  assert.equal(assistantNode._innerHTMLTouched, false);
 
   assert.equal(document.getElementById('chat-empty').hidden, true);
   assert.equal(document.getElementById('chat-input').disabled, false);
-  assert.equal(document.getElementById('chat-send').disabled, false);
+  // Send button stays disabled while the composer is empty.
+  assert.equal(document.getElementById('chat-send').disabled, true);
   for (const button of document.sampleButtons) assert.equal(button.disabled, false);
+
+  document.getElementById('chat-input').value = 'Where is my order?';
+  await document.getElementById('chat-input').dispatchEvent({ type: 'input' });
+  assert.equal(document.getElementById('chat-send').disabled, false);
 
   const ordersText = document.getElementById('orders-list').textContent;
   assert.match(ordersText, /Placed/);
@@ -206,7 +246,7 @@ test('chat controller restores history, renders sources/actions as text and load
 });
 
 test('blocked localStorage getter still initializes chat with an in-page conversation ID', async () => {
-  let chatRequests = 0;
+  let streamRequests = 0;
   const page = await loadController({
     script: 'app.js',
     htmlFile: 'index.html',
@@ -214,12 +254,19 @@ test('blocked localStorage getter still initializes chat with an in-page convers
     storageThrows: true,
     responder: (call) => {
       if (call.url === '/api/orders') return jsonResponse([sampleOrder]);
-      if (call.url.startsWith('/api/chat/') && call.method === 'GET') {
+      if (call.url.startsWith('/api/chat/') && call.url !== '/api/chat/stream' && call.method === 'GET') {
         return jsonResponse([]);
       }
-      if (call.url === '/api/chat' && call.method === 'POST') {
-        chatRequests += 1;
-        return jsonResponse({ reply: 'Hello there.', sources: [], actions: [] });
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamRequests += 1;
+        return sseResponse([
+          sseFrame('status', { message: 'Checking your orders…' }),
+          sseFrame('result', {
+            reply: '1. **Order #1003** is placed.',
+            sources: [],
+            actions: [],
+          }),
+        ]);
       }
       return detailResponse('Unexpected route', 404);
     },
@@ -230,11 +277,11 @@ test('blocked localStorage getter still initializes chat with an in-page convers
     () =>
       document.getElementById('chat-empty').hidden === false &&
       document.getElementById('chat-input').disabled === false &&
-      calls.some((call) => call.url.startsWith('/api/chat/')),
+      calls.some((call) => call.method === 'GET' && call.url.startsWith('/api/chat/')),
     'chat to initialize without storage'
   );
 
-  const historyCall = calls.find((call) => call.url.startsWith('/api/chat/'));
+  const historyCall = calls.find((call) => call.method === 'GET' && call.url.startsWith('/api/chat/'));
   const conversationId = decodeURIComponent(historyCall.url.slice('/api/chat/'.length));
   assert.match(conversationId, /^qb-[a-z0-9-]+$/);
   assert.equal(document.getElementById('chat-log').children.length, 0);
@@ -242,19 +289,22 @@ test('blocked localStorage getter still initializes chat with an in-page convers
 
   document.getElementById('chat-input').value = 'Hello';
   await document.getElementById('chat-form').requestSubmit();
-  await waitFor(() => chatRequests === 1 && document.getElementById('chat-log').children.length === 2);
-  const post = calls.find((call) => call.method === 'POST' && call.url === '/api/chat');
+  await waitFor(() => streamRequests === 1 && document.getElementById('chat-log').children.length === 2);
+  const post = calls.find((call) => call.method === 'POST' && call.url === '/api/chat/stream');
   assert.equal(parseBody(post).conversation_id, conversationId);
   assert.equal(parseBody(post).message, 'Hello');
-  assert.match(document.getElementById('chat-log').textContent, /Hello there\./);
+  const assistant = document.getElementById('chat-log').children[1];
+  assert.equal(assistant.querySelectorAll('ol').length, 1);
+  assert.equal(assistant.querySelectorAll('strong')[0].textContent, 'Order #1003');
   assert.equal(document.getElementById('chat-input').value, '');
   assert.equal(document.getElementById('chat-input').disabled, false);
 });
 
-test('chat submit blocks duplicates, then renders reply and refreshes orders after an action', async () => {
+test('chat submit uses SSE progress statuses, blocks duplicates and refreshes orders after action', async () => {
   let currentOrders = [sampleOrder];
-  let postCalls = 0;
-  const pendingPost = createDeferred();
+  let streamCalls = 0;
+  const pendingStream = createDeferred();
+  const encoder = new TextEncoder();
   const page = await loadController({
     script: 'app.js',
     htmlFile: 'index.html',
@@ -263,9 +313,26 @@ test('chat submit blocks duplicates, then renders reply and refreshes orders aft
     responder: (call) => {
       if (call.url === '/api/orders') return jsonResponse(currentOrders);
       if (call.url === '/api/chat/conv-dupe' && call.method === 'GET') return jsonResponse([]);
-      if (call.url === '/api/chat' && call.method === 'POST') {
-        postCalls += 1;
-        return pendingPost.promise;
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamCalls += 1;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(': keep-alive\n\n'));
+              controller.enqueue(
+                encoder.encode(sseFrame('status', { message: 'Checking your order…' }))
+              );
+              pendingStream.promise.then((payload) => {
+                controller.enqueue(
+                  encoder.encode(sseFrame('status', { message: 'Running cancel_order tool' }))
+                );
+                controller.enqueue(encoder.encode(sseFrame('result', payload)));
+                controller.close();
+              });
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+        );
       }
       return detailResponse('Unexpected route', 404);
     },
@@ -274,6 +341,7 @@ test('chat submit blocks duplicates, then renders reply and refreshes orders aft
   const form = document.getElementById('chat-form');
   const input = document.getElementById('chat-input');
   const send = document.getElementById('chat-send');
+  const statusLine = document.getElementById('chat-status');
 
   await waitFor(
     () =>
@@ -285,36 +353,38 @@ test('chat submit blocks duplicates, then renders reply and refreshes orders aft
   input.value = 'Cancel my latest order';
   const firstSubmit = form.requestSubmit();
   await waitFor(
-    () => postCalls === 1 && input.disabled === true && send.disabled === true,
-    'first submission to be in flight'
+    () =>
+      streamCalls === 1 &&
+      input.disabled === true &&
+      send.disabled === true &&
+      statusLine.textContent === 'Checking your order…',
+    'first SSE submission to emit status'
   );
-  assert.match(document.getElementById('chat-status').textContent, /Sending your message/);
+  assert.equal(statusLine.getAttribute('data-active'), 'true');
 
   await form.requestSubmit();
   document.sampleButtons[0].click();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(postCalls, 1, 'duplicate submissions must not call POST /api/chat');
+  assert.equal(streamCalls, 1, 'duplicate submissions must not call POST /api/chat/stream');
   assert.equal(document.getElementById('chat-log').children.length, 0);
   assert.equal(document.getElementById('chat-input').value, 'Cancel my latest order');
 
   currentOrders = [{ ...sampleOrder, status: 'cancelled', delivered_at: null }];
-  pendingPost.resolve(
-    jsonResponse({
-      reply: 'Your latest order has been cancelled. A full refund was approved.',
-      sources: [sampleSource],
-      actions: [
-        {
-          tool: 'cancel_order',
-          result: resultBody(true, 'Order 1003 cancelled. Full refund approved.', {
-            order_id: 1003,
-            refund_id: 21,
-            amount: 420,
-            refund_status: 'approved',
-          }),
-        },
-      ],
-    })
-  );
+  pendingStream.resolve({
+    reply: 'Your latest order has been **cancelled**. A full refund was approved.',
+    sources: [sampleSource],
+    actions: [
+      {
+        tool: 'cancel_order',
+        result: resultBody(true, 'Order 1003 cancelled. Full refund approved.', {
+          order_id: 1003,
+          refund_id: 21,
+          amount: 420,
+          refund_status: 'approved',
+        }),
+      },
+    ],
+  });
   await firstSubmit;
   await waitFor(
     () =>
@@ -323,15 +393,18 @@ test('chat submit blocks duplicates, then renders reply and refreshes orders aft
     'orders refresh after successful action'
   );
 
-  assert.equal(postCalls, 1);
-  const post = calls.find((call) => call.method === 'POST' && call.url === '/api/chat');
+  assert.equal(streamCalls, 1);
+  assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
+  const post = calls.find((call) => call.method === 'POST' && call.url === '/api/chat/stream');
   assert.deepEqual(parseBody(post), {
     conversation_id: 'conv-dupe',
     message: 'Cancel my latest order',
   });
   assert.equal(input.value, '');
   assert.equal(input.disabled, false);
-  assert.equal(send.disabled, false);
+  assert.equal(send.disabled, true);
+  assert.equal(statusLine.textContent, 'Reply received.');
+  assert.equal(statusLine.getAttribute('data-active'), null);
   for (const button of document.sampleButtons) assert.equal(button.disabled, false);
   const logText = document.getElementById('chat-log').textContent;
   assert.match(logText, /refunds\.md · Cold food/);
@@ -340,13 +413,17 @@ test('chat submit blocks duplicates, then renders reply and refreshes orders aft
   assert.match(logText, /Refund #21/);
   assert.match(logText, /Amount Rs 420/);
   assert.match(logText, /Refund status: Approved/);
+  assert.equal(
+    document.getElementById('chat-log').children[1].querySelectorAll('strong')[0].textContent,
+    'cancelled'
+  );
   assert.equal(document.getElementById('chat-log').children.length, 2);
   assert.equal(document.getElementById('orders-list').getAttribute('aria-busy'), 'false');
   assert.equal(document.getElementById('orders-refresh').disabled, false);
 });
 
-test('chat draft is preserved on failure and retried unchanged', async () => {
-  let postCalls = 0;
+test('chat draft is preserved on SSE error event and never auto-resubmitted', async () => {
+  let streamCalls = 0;
   const page = await loadController({
     script: 'app.js',
     htmlFile: 'index.html',
@@ -355,10 +432,17 @@ test('chat draft is preserved on failure and retried unchanged', async () => {
     responder: (call) => {
       if (call.url === '/api/orders') return jsonResponse([]);
       if (call.url === '/api/chat/conv-retry' && call.method === 'GET') return jsonResponse([]);
-      if (call.url === '/api/chat' && call.method === 'POST') {
-        postCalls += 1;
-        if (postCalls === 1) return detailResponse('Agent unavailable', 503);
-        return jsonResponse({ reply: 'Which order was cold?', sources: [], actions: [] });
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamCalls += 1;
+        if (streamCalls === 1) {
+          return sseResponse([
+            sseFrame('status', { message: 'Checking your request…' }),
+            sseFrame('error', { detail: 'Agent unavailable', status: 503, retry_after: 12 }),
+          ]);
+        }
+        return sseResponse([
+          sseFrame('result', { reply: 'Which order was cold?', sources: [], actions: [] }),
+        ]);
       }
       return detailResponse('Unexpected route', 404);
     },
@@ -373,21 +457,23 @@ test('chat draft is preserved on failure and retried unchanged', async () => {
   input.value = 'My food arrived cold';
   await form.requestSubmit();
 
-  assert.equal(postCalls, 1);
+  assert.equal(streamCalls, 1, 'must never auto-resubmit on SSE error');
+  assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
   assert.equal(input.value, 'My food arrived cold');
   assert.equal(input.disabled, false);
   assert.equal(errorBox.hidden, false);
   assert.match(errorBox.textContent, /Agent unavailable/);
+  assert.match(errorBox.textContent, /12 seconds/);
   assert.equal(document.getElementById('chat-log').children.length, 0);
   assert.equal(document.getElementById('chat-status').textContent, 'Message not sent.');
   assert.ok(input.focusCount > 0);
 
   await form.requestSubmit();
   await waitFor(
-    () => postCalls === 2 && document.getElementById('chat-log').children.length === 2,
-    'successful retry'
+    () => streamCalls === 2 && document.getElementById('chat-log').children.length === 2,
+    'manual retry succeeds'
   );
-  const posts = calls.filter((call) => call.method === 'POST' && call.url === '/api/chat');
+  const posts = calls.filter((call) => call.method === 'POST' && call.url === '/api/chat/stream');
   assert.equal(posts.length, 2);
   for (const post of posts) {
     assert.deepEqual(parseBody(post), {
@@ -400,6 +486,148 @@ test('chat draft is preserved on failure and retried unchanged', async () => {
   assert.match(document.getElementById('chat-log').textContent, /Which order was cold\?/);
   assert.equal(document.getElementById('chat-status').textContent, 'Reply received.');
   assert.equal(input.disabled, false);
+});
+
+test('ambiguous SSE disconnect recovers committed reply from history without duplicate bubble or resubmit', async () => {
+  let historyCalls = 0;
+  let streamCalls = 0;
+  const committedHistory = [
+    {
+      id: 10,
+      conversation_id: 'conv-recover',
+      role: 'user',
+      content: 'Cancel my latest order',
+      meta_json: {},
+      created_at: '2026-12-31T09:00:00Z',
+    },
+    {
+      id: 11,
+      conversation_id: 'conv-recover',
+      role: 'assistant',
+      content: 'Order **#1003** has been cancelled.',
+      meta_json: { sources: [sampleSource], actions: [] },
+      created_at: '2026-12-31T09:00:05Z',
+    },
+  ];
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'recover-committed',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-recover' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([sampleOrder]);
+      if (call.url === '/api/chat/conv-recover' && call.method === 'GET') {
+        historyCalls += 1;
+        return jsonResponse(historyCalls === 1 ? [] : committedHistory);
+      }
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamCalls += 1;
+        // Disconnect mid-stream with no terminal result event.
+        return sseResponse([sseFrame('status', { message: 'Checking your order…' })]);
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const input = document.getElementById('chat-input');
+
+  await waitFor(() => input.disabled === false);
+  input.value = 'Cancel my latest order';
+  await document.getElementById('chat-form').requestSubmit();
+
+  await waitFor(
+    () =>
+      historyCalls === 2 &&
+      document.getElementById('chat-log').children.length === 2 &&
+      document.getElementById('chat-status').textContent === 'Reply recovered from conversation history.',
+    'recovered history render'
+  );
+
+  assert.equal(streamCalls, 1, 'must never resubmit POST on ambiguous disconnect');
+  assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
+  assert.equal(input.value, '');
+  assert.equal(document.getElementById('chat-error').hidden, true);
+  assert.equal(
+    calls.filter((call) => call.url === '/api/orders').length,
+    2,
+    'must refresh orders after recovering a committed turn'
+  );
+  assert.equal(
+    document.getElementById('chat-log').children[1].querySelectorAll('strong')[0].textContent,
+    '#1003'
+  );
+});
+
+test('ambiguous SSE disconnect with unchanged history preserves draft and never resubmits', async () => {
+  let historyCalls = 0;
+  let streamCalls = 0;
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'recover-unchanged',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-unchanged' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([]);
+      if (call.url === '/api/chat/conv-unchanged' && call.method === 'GET') {
+        historyCalls += 1;
+        return jsonResponse([]);
+      }
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamCalls += 1;
+        return new TypeError('connection dropped');
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const input = document.getElementById('chat-input');
+
+  await waitFor(() => input.disabled === false);
+  input.value = 'My coupon did not work';
+  await document.getElementById('chat-form').requestSubmit();
+
+  await waitFor(() => historyCalls === 2 && document.getElementById('chat-error').hidden === false);
+  assert.equal(streamCalls, 1);
+  assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
+  assert.equal(input.value, 'My coupon did not work');
+  assert.match(document.getElementById('chat-error').textContent, /No new reply was saved/);
+  assert.equal(document.getElementById('chat-log').children.length, 0);
+});
+
+test('ambiguous SSE disconnect with failed history recovery keeps draft safe and warns user', async () => {
+  let historyCalls = 0;
+  let streamCalls = 0;
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'recover-history-fail',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-rec-fail' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([]);
+      if (call.url === '/api/chat/conv-rec-fail' && call.method === 'GET') {
+        historyCalls += 1;
+        if (historyCalls === 1) return jsonResponse([]);
+        return detailResponse('History unavailable', 503);
+      }
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamCalls += 1;
+        return sseResponse([': keep-alive\n\n']);
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const input = document.getElementById('chat-input');
+
+  await waitFor(() => input.disabled === false);
+  input.value = 'Refund my cold biryani';
+  await document.getElementById('chat-form').requestSubmit();
+
+  await waitFor(() => historyCalls === 2 && document.getElementById('chat-error').hidden === false);
+  assert.equal(streamCalls, 1);
+  assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
+  assert.equal(input.value, 'Refund my cold biryani');
+  assert.match(document.getElementById('chat-error').textContent, /Reload the conversation before sending again/);
 });
 
 test('admin approve disables controls while pending, sends payload and refreshes both lists', async () => {

@@ -74,12 +74,21 @@
                 id="chat-input"
                 class="composer__input"
                 name="message"
-                rows="2"
+                rows="1"
                 maxlength="4000"
-                placeholder="Ask about an order, refund, or policy…"
+                placeholder="Type your message…"
                 aria-describedby="chat-hint"
               ></textarea>
-              <button id="chat-send" class="button button--primary" type="submit">Send</button>
+              <button
+                id="chat-send"
+                class="composer__send"
+                type="submit"
+                aria-label="Send message"
+                title="Send message"
+                disabled
+              >
+                <span aria-hidden="true">↵</span>
+              </button>
             </form>
             <div class="composer__meta">
               <p id="chat-hint" class="hint">Enter to send, Shift+Enter for a new line.</p>

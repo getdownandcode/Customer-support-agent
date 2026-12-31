@@ -1,5 +1,9 @@
-import { createApi } from './api.js';
-import { createSingleFlight, getOrCreateConversationId } from './core.js';
+import { ApiError, createApi } from './api.js';
+import {
+  createSingleFlight,
+  getOrCreateConversationId,
+  reconcileRecoveredHistory,
+} from './core.js';
 import { createEl, replaceChildren } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import {
@@ -7,6 +11,7 @@ import {
   formatRs,
   messageView,
   orderStatusLabel,
+  sanitizeStatusMessage,
 } from './view-models.js';
 
 function getLocalStorage() {
@@ -42,10 +47,30 @@ const ordersRetry = document.getElementById('orders-retry');
 const ordersRefresh = document.getElementById('orders-refresh');
 
 let historyReady = false;
+let knownMessageCount = 0;
 let orders = [];
 let ordersRequest = 0;
+let composerEnabled = false;
+
+function autoGrowInput() {
+  if (!chatInput.style || typeof chatInput.scrollHeight !== 'number') return;
+  chatInput.style.height = 'auto';
+  const nextHeight = Math.min(Math.max(chatInput.scrollHeight, 44), 160);
+  chatInput.style.height = `${nextHeight}px`;
+}
+
+function syncSendButton() {
+  const hasText = chatInput.value.trim().length > 0;
+  chatSend.disabled = !composerEnabled || !hasText;
+}
 
 function errorText(error) {
+  if (error instanceof ApiError && error.message) {
+    if (error.retryAfter && !/\b\d+\s*second/i.test(error.message)) {
+      return `${error.message} Try again in ${error.retryAfter} seconds.`;
+    }
+    return error.message;
+  }
   if (error instanceof Error && error.message) return error.message;
   return 'Something went wrong. Please try again.';
 }
@@ -142,6 +167,17 @@ function appendMessage(rawMessage) {
   scrollChatToEnd();
 }
 
+function renderHistoryList(history) {
+  knownMessageCount = history.length;
+  replaceChildren(document, chatLog, history.map(renderMessage));
+  if (history.length === 0) {
+    chatEmpty.hidden = false;
+  } else {
+    chatEmpty.hidden = true;
+    scrollChatToEnd();
+  }
+}
+
 function showChatError(message) {
   chatError.textContent = message;
   chatError.hidden = false;
@@ -152,13 +188,19 @@ function hideChatError() {
   chatError.hidden = true;
 }
 
-function setChatStatus(message) {
+function setChatStatus(message, { active = false } = {}) {
   chatStatus.textContent = message;
+  if (active && message) {
+    chatStatus.setAttribute('data-active', 'true');
+  } else {
+    chatStatus.removeAttribute('data-active');
+  }
 }
 
 function setComposerEnabled(enabled) {
+  composerEnabled = enabled;
   chatInput.disabled = !enabled;
-  chatSend.disabled = !enabled;
+  syncSendButton();
   for (const button of sampleButtons) button.disabled = !enabled;
   chatForm.setAttribute('aria-busy', String(!enabled));
 }
@@ -168,7 +210,7 @@ async function loadHistory() {
   setComposerEnabled(false);
   chatLoadError.hidden = true;
   chatError.hidden = true;
-  setChatStatus('Loading conversation…');
+  setChatStatus('Loading conversation…', { active: true });
   chatEmpty.hidden = true;
   replaceChildren(document, chatLog, []);
   const loading = createEl(document, 'p', { className: 'placeholder', text: 'Loading conversation…' });
@@ -176,14 +218,9 @@ async function loadHistory() {
 
   try {
     const history = await api.getHistory(conversationId);
-    replaceChildren(document, chatLog, history.map(renderMessage));
+    renderHistoryList(history);
     historyReady = true;
     setChatStatus('');
-    if (history.length === 0) {
-      chatEmpty.hidden = false;
-    } else {
-      scrollChatToEnd();
-    }
   } catch (error) {
     replaceChildren(document, chatLog, []);
     chatLoadErrorMessage.textContent = errorText(error);
@@ -192,6 +229,50 @@ async function loadHistory() {
   } finally {
     setComposerEnabled(historyReady);
   }
+}
+
+async function recoverAfterAmbiguousError(error, previousCount) {
+  setChatStatus('Checking whether your message was saved…', { active: true });
+  let fresh;
+  try {
+    fresh = await api.getHistory(conversationId);
+  } catch {
+    setChatStatus('Could not confirm whether your message was saved.');
+    showChatError(
+      `${errorText(error)} We could not check your conversation history to confirm whether it was saved. Reload the conversation before sending again to avoid duplicate actions.`
+    );
+    chatInput.focus();
+    return;
+  }
+
+  const reconciliation = reconcileRecoveredHistory(fresh, previousCount);
+  if (reconciliation.status === 'committed') {
+    renderHistoryList(fresh);
+    chatInput.value = '';
+    autoGrowInput();
+    syncSendButton();
+    hideChatError();
+    setChatStatus('Reply recovered from conversation history.');
+    void loadOrders({ refreshing: true });
+    return;
+  }
+
+  if (reconciliation.status === 'partial') {
+    renderHistoryList(fresh);
+    setChatStatus('Reply did not finish.');
+    showChatError(
+      `${errorText(error)} Your message appears in history without a finished reply. Refresh your orders and check the conversation before sending again.`
+    );
+    void loadOrders({ refreshing: true });
+    chatInput.focus();
+    return;
+  }
+
+  setChatStatus('Message not sent.');
+  showChatError(
+    `${errorText(error)} No new reply was saved. Your message is still in the box to try again.`
+  );
+  chatInput.focus();
 }
 
 async function handleSubmit(event) {
@@ -204,23 +285,32 @@ async function handleSubmit(event) {
     return;
   }
 
+  const previousCount = knownMessageCount;
   hideChatError();
   const outcome = await sendGate.run(async () => {
     setComposerEnabled(false);
-    setChatStatus('Sending your message…');
+    setChatStatus('Sending your message…', { active: true });
     try {
-      const response = await api.sendChat(conversationId, message);
+      const response = await api.streamChat(conversationId, message, {
+        onStatus: (statusMessage) => {
+          setChatStatus(sanitizeStatusMessage(statusMessage), { active: true });
+        },
+      });
       appendMessage({ role: 'user', content: message, meta_json: {} });
       appendMessage({
         role: 'assistant',
         content: response.reply,
         meta_json: { sources: response.sources, actions: response.actions },
       });
+      knownMessageCount += 2;
       chatInput.value = '';
+      autoGrowInput();
+      syncSendButton();
       setChatStatus('Reply received.');
       if (response.actions.some((action) => action.result.ok)) {
         void loadOrders({ refreshing: true });
       }
+      return { ok: true };
     } finally {
       setComposerEnabled(historyReady);
     }
@@ -228,9 +318,13 @@ async function handleSubmit(event) {
 
   if (!outcome.ran) return;
   if (outcome.error) {
-    setChatStatus('Message not sent.');
-    showChatError(errorText(outcome.error));
-    chatInput.focus();
+    if (outcome.error instanceof ApiError && outcome.error.ambiguous) {
+      await recoverAfterAmbiguousError(outcome.error, previousCount);
+    } else {
+      setChatStatus('Message not sent.');
+      showChatError(errorText(outcome.error));
+      chatInput.focus();
+    }
   }
 }
 
@@ -346,6 +440,10 @@ async function loadOrders({ refreshing = false } = {}) {
 }
 
 chatForm.addEventListener('submit', handleSubmit);
+chatInput.addEventListener('input', () => {
+  autoGrowInput();
+  syncSendButton();
+});
 chatInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -354,8 +452,10 @@ chatInput.addEventListener('keydown', (event) => {
 });
 for (const button of sampleButtons) {
   button.addEventListener('click', () => {
-    if (chatSend.disabled) return;
+    if (!composerEnabled || sendGate.busy) return;
     chatInput.value = button.textContent.trim();
+    autoGrowInput();
+    syncSendButton();
     hideChatError();
     chatForm.requestSubmit();
   });

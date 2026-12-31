@@ -62,6 +62,18 @@ export function createSingleFlight() {
   };
 }
 
+export function reconcileRecoveredHistory(history, previousCount) {
+  if (!Array.isArray(history) || history.length <= previousCount) {
+    return { status: 'unchanged', newMessages: [] };
+  }
+  const newMessages = history.slice(previousCount);
+  const hasAssistantReply = newMessages.some((entry) => entry && entry.role === 'assistant');
+  if (hasAssistantReply) {
+    return { status: 'committed', newMessages };
+  }
+  return { status: 'partial', newMessages };
+}
+
 const REFRESH_FAILED_MESSAGE = 'The lists could not be refreshed. Use Refresh lists to try again.';
 
 async function refreshSucceeded(refresh) {

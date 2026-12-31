@@ -9,49 +9,51 @@ const REFUND_STATUSES = new Set(['approved', 'pending', 'rejected']);
 const TICKET_STATUSES = new Set(['open', 'closed']);
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, cause } = {}) {
+  constructor(message, { status = 0, retryAfter = null, ambiguous = false, cause } = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.retryAfter = Number.isInteger(retryAfter) && retryAfter >= 0 ? retryAfter : null;
+    this.ambiguous = Boolean(ambiguous);
     this.cause = cause;
   }
 }
 
-function malformed() {
-  return new ApiError('The server sent an unexpected response.');
+function malformed({ status = 0, ambiguous = false } = {}) {
+  return new ApiError('The server sent an unexpected response.', { status, ambiguous });
 }
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function requireObject(value) {
-  if (!isObject(value)) throw malformed();
+function requireObject(value, options) {
+  if (!isObject(value)) throw malformed(options);
   return value;
 }
 
-function requireString(value) {
-  if (typeof value !== 'string') throw malformed();
+function requireString(value, options) {
+  if (typeof value !== 'string') throw malformed(options);
   return value;
 }
 
-function requireInteger(value, { min = 0 } = {}) {
-  if (!Number.isInteger(value) || value < min) throw malformed();
+function requireInteger(value, { min = 0, ...options } = {}) {
+  if (!Number.isInteger(value) || value < min) throw malformed(options);
   return value;
 }
 
-function requireNullableString(value) {
-  if (value !== null && typeof value !== 'string') throw malformed();
+function requireNullableString(value, options) {
+  if (value !== null && typeof value !== 'string') throw malformed(options);
   return value;
 }
 
-function requireOneOf(value, allowed) {
-  if (typeof value !== 'string' || !allowed.has(value)) throw malformed();
+function requireOneOf(value, allowed, options) {
+  if (typeof value !== 'string' || !allowed.has(value)) throw malformed(options);
   return value;
 }
 
-function requireArray(value) {
-  if (!Array.isArray(value)) throw malformed();
+function requireArray(value, options) {
+  if (!Array.isArray(value)) throw malformed(options);
   return value;
 }
 
@@ -85,32 +87,32 @@ export function parseOrderList(value) {
   return requireArray(value).map(parseOrder);
 }
 
-export function parseSource(value) {
-  const source = requireObject(value);
-  if (typeof source.score !== 'number' || !Number.isFinite(source.score)) throw malformed();
+export function parseSource(value, options) {
+  const source = requireObject(value, options);
+  if (typeof source.score !== 'number' || !Number.isFinite(source.score)) throw malformed(options);
   return {
-    source: requireString(source.source),
-    section: requireString(source.section),
-    content: requireString(source.content),
+    source: requireString(source.source, options),
+    section: requireString(source.section, options),
+    content: requireString(source.content, options),
     score: source.score,
   };
 }
 
-export function parseAction(value) {
-  const action = requireObject(value);
-  const result = requireObject(action.result);
+export function parseAction(value, options) {
+  const action = requireObject(value, options);
+  const result = requireObject(action.result, options);
   return {
-    tool: requireString(action.tool),
+    tool: requireString(action.tool, options),
     result: {
-      ok: requireBoolean(result.ok),
-      message: requireString(result.message),
-      data: requireObject(result.data),
+      ok: requireBoolean(result.ok, options),
+      message: requireString(result.message, options),
+      data: requireObject(result.data, options),
     },
   };
 }
 
-function requireBoolean(value) {
-  if (typeof value !== 'boolean') throw malformed();
+function requireBoolean(value, options) {
+  if (typeof value !== 'boolean') throw malformed(options);
   return value;
 }
 
@@ -123,12 +125,12 @@ export function parseResult(value) {
   };
 }
 
-export function parseChatResponse(value) {
-  const response = requireObject(value);
+export function parseChatResponse(value, options) {
+  const response = requireObject(value, options);
   return {
-    reply: requireString(response.reply),
-    sources: requireArray(response.sources).map(parseSource),
-    actions: requireArray(response.actions).map(parseAction),
+    reply: requireString(response.reply, options),
+    sources: requireArray(response.sources, options).map((item) => parseSource(item, options)),
+    actions: requireArray(response.actions, options).map((item) => parseAction(item, options)),
   };
 }
 
@@ -189,6 +191,280 @@ export function parseTicketList(value) {
   return requireArray(value).map(parseTicket);
 }
 
+function parseRetryAfterHeader(headers) {
+  if (!headers || typeof headers.get !== 'function') return null;
+  const raw = headers.get('retry-after');
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function parseHttpErrorBody(text, status, headers) {
+  let detail = '';
+  let retryAfter = parseRetryAfterHeader(headers);
+  try {
+    const parsed = JSON.parse(text);
+    if (isObject(parsed)) {
+      if (typeof parsed.detail === 'string') detail = parsed.detail;
+      if (Number.isInteger(parsed.retry_after) && parsed.retry_after >= 0) {
+        retryAfter = parsed.retry_after;
+      }
+    }
+  } catch {
+    // Non-JSON error bodies fall back to the HTTP status below.
+  }
+  return new ApiError(detail || `Request failed (HTTP ${status}).`, {
+    status,
+    retryAfter,
+    ambiguous: false,
+  });
+}
+
+function isEventStreamContentType(response) {
+  const raw = response?.headers?.get?.('content-type') || '';
+  const mediaType = raw.split(';', 1)[0].trim().toLowerCase();
+  return mediaType === 'text/event-stream';
+}
+
+function parseJsonStrict(raw, options) {
+  try {
+    return JSON.parse(raw);
+  } catch (cause) {
+    throw new ApiError('The server sent an unexpected response.', {
+      status: options?.status ?? 0,
+      ambiguous: options?.ambiguous ?? true,
+      cause,
+    });
+  }
+}
+
+export function createSseParser(onEvent) {
+  let buffer = '';
+  let eventType = '';
+  let dataLines = [];
+  let hasField = false;
+  let pendingCarriageReturn = false;
+  let sawFirstChunk = false;
+
+  const dispatch = () => {
+    if (!hasField && dataLines.length === 0) return;
+    const type = eventType || 'message';
+    const data = dataLines.join('\n');
+    eventType = '';
+    dataLines = [];
+    hasField = false;
+    onEvent({ event: type, data });
+  };
+
+  const processLine = (line) => {
+    if (line === '') {
+      dispatch();
+      return;
+    }
+    if (line.startsWith(':')) {
+      // Comment / keep-alive heartbeat.
+      return;
+    }
+    const colonIndex = line.indexOf(':');
+    const field = colonIndex === -1 ? line : line.slice(0, colonIndex);
+    let value = colonIndex === -1 ? '' : line.slice(colonIndex + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+
+    if (field === 'event') {
+      eventType = value;
+      hasField = true;
+    } else if (field === 'data') {
+      dataLines.push(value);
+      hasField = true;
+    }
+    // Unknown fields (id, retry, etc.) are intentionally ignored.
+  };
+
+  return {
+    push(chunk) {
+      if (!chunk) return;
+      let text = chunk;
+      if (!sawFirstChunk) {
+        sawFirstChunk = true;
+        if (text.startsWith('\uFEFF')) text = text.slice(1);
+      }
+      if (pendingCarriageReturn) {
+        pendingCarriageReturn = false;
+        text = text.startsWith('\n') ? `\n${text.slice(1)}` : `\n${text}`;
+      }
+      if (!text) return;
+
+      if (text.endsWith('\r')) {
+        pendingCarriageReturn = true;
+        text = text.slice(0, -1);
+      }
+
+      buffer += text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+      let newlineIndex;
+      while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        processLine(line);
+      }
+    },
+    finish() {
+      if (pendingCarriageReturn) {
+        pendingCarriageReturn = false;
+        processLine(buffer);
+        buffer = '';
+      }
+      const hasTrailingIncomplete =
+        buffer.length > 0 || hasField || dataLines.length > 0;
+      return { hasTrailingIncomplete };
+    },
+  };
+}
+
+async function cancelReaderSafely(reader) {
+  try {
+    await reader.cancel();
+  } catch {
+    // Preserve the primary error when cancelling an already-failed stream.
+  }
+}
+
+export async function consumeChatSseResponse(response, { onStatus } = {}) {
+  const statusCode = response.status ?? 200;
+  if (!isEventStreamContentType(response) || !response.body || typeof response.body.getReader !== 'function') {
+    throw malformed({ status: statusCode, ambiguous: true });
+  }
+
+  let terminalResult = null;
+  let terminalError = null;
+  let protocolError = null;
+  let reachedEof = false;
+
+  const handleEvent = ({ event, data }) => {
+    if (protocolError) return;
+    if (event === 'status') {
+      if (terminalResult || terminalError) {
+        protocolError = malformed({ status: statusCode, ambiguous: true });
+        return;
+      }
+      const payload = parseJsonStrict(data, { status: statusCode, ambiguous: true });
+      const obj = requireObject(payload, { status: statusCode, ambiguous: true });
+      const message = requireString(obj.message, { status: statusCode, ambiguous: true });
+      if (typeof onStatus === 'function') onStatus(message);
+      return;
+    }
+
+    if (event === 'result') {
+      if (terminalResult || terminalError) {
+        protocolError = malformed({ status: statusCode, ambiguous: true });
+        return;
+      }
+      const payload = parseJsonStrict(data, { status: statusCode, ambiguous: true });
+      terminalResult = parseChatResponse(payload, { status: statusCode, ambiguous: true });
+      return;
+    }
+
+    if (event === 'error') {
+      if (terminalResult || terminalError) {
+        protocolError = malformed({ status: statusCode, ambiguous: true });
+        return;
+      }
+      const payload = parseJsonStrict(data, { status: statusCode, ambiguous: true });
+      const obj = requireObject(payload, { status: statusCode, ambiguous: true });
+      const detail = requireString(obj.detail, { status: statusCode, ambiguous: true });
+      const errorStatus = requireInteger(obj.status, { min: 0, status: statusCode, ambiguous: true });
+      let retryAfter = null;
+      if (obj.retry_after !== undefined && obj.retry_after !== null) {
+        retryAfter = requireInteger(obj.retry_after, { min: 0, status: statusCode, ambiguous: true });
+      }
+      terminalError = new ApiError(detail || 'Support chat failed. Please try again.', {
+        status: errorStatus,
+        retryAfter,
+        ambiguous: false,
+      });
+    }
+  };
+
+  const parser = createSseParser((evt) => {
+    try {
+      handleEvent(evt);
+    } catch (error) {
+      protocolError = error;
+    }
+  });
+
+  const decoder = new TextDecoder('utf-8');
+  const reader = response.body.getReader();
+
+  try {
+    while (true) {
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (cause) {
+        // If a valid committed result already arrived before socket teardown, honor it.
+        if (terminalResult && !protocolError) return terminalResult;
+        if (terminalError && !protocolError) throw terminalError;
+        throw new ApiError('The connection ended before the reply finished.', {
+          status: 0,
+          ambiguous: true,
+          cause,
+        });
+      }
+
+      if (chunk.done) {
+        reachedEof = true;
+        break;
+      }
+
+      let decoded;
+      try {
+        decoded = decoder.decode(chunk.value, { stream: true });
+      } catch (cause) {
+        if (terminalResult && !protocolError) return terminalResult;
+        throw new ApiError('The server sent an unexpected response.', {
+          status: statusCode,
+          ambiguous: true,
+          cause,
+        });
+      }
+
+      parser.push(decoded);
+      if (protocolError) throw protocolError;
+    }
+
+    const tail = decoder.decode();
+    if (tail) parser.push(tail);
+    if (protocolError) throw protocolError;
+
+    const { hasTrailingIncomplete } = parser.finish();
+    if (protocolError) throw protocolError;
+
+    if (terminalResult) return terminalResult;
+    if (terminalError) throw terminalError;
+
+    if (hasTrailingIncomplete) {
+      throw new ApiError('The connection ended before the reply finished.', {
+        status: 0,
+        ambiguous: true,
+      });
+    }
+    throw new ApiError('The connection ended before the reply finished.', {
+      status: 0,
+      ambiguous: true,
+    });
+  } finally {
+    if (!reachedEof) await cancelReaderSafely(reader);
+    try {
+      reader.releaseLock();
+    } catch {
+      // Lock may already be released after cancellation.
+    }
+  }
+}
+
 async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
   const headers = { Accept: 'application/json' };
   const options = { method, headers };
@@ -203,6 +479,7 @@ async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
   } catch (cause) {
     throw new ApiError('Could not reach the server. Check your connection and try again.', {
       status: 0,
+      ambiguous: method === 'POST',
       cause,
     });
   }
@@ -213,21 +490,13 @@ async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
   } catch (cause) {
     throw new ApiError('The server sent an unexpected response.', {
       status: response.status ?? 0,
+      ambiguous: method === 'POST',
       cause,
     });
   }
 
   if (!response.ok) {
-    let detail = '';
-    try {
-      const parsed = JSON.parse(text);
-      if (isObject(parsed) && typeof parsed.detail === 'string') detail = parsed.detail;
-    } catch {
-      // Non-JSON error bodies fall back to the HTTP status below.
-    }
-    throw new ApiError(detail || `Request failed (HTTP ${response.status}).`, {
-      status: response.status,
-    });
+    throw parseHttpErrorBody(text, response.status, response.headers);
   }
 
   try {
@@ -235,6 +504,7 @@ async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
   } catch (cause) {
     throw new ApiError('The server sent an unexpected response.', {
       status: response.status,
+      ambiguous: method === 'POST',
       cause,
     });
   }
@@ -259,6 +529,41 @@ export function createApi(fetchImpl, baseUrl = '') {
         body: { conversation_id: conversationId, message },
       });
       return parseChatResponse(data);
+    },
+
+    async streamChat(conversationId, message, { onStatus, signal } = {}) {
+      const options = {
+        method: 'POST',
+        headers: {
+          Accept: 'text/event-stream',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ conversation_id: conversationId, message }),
+      };
+      if (signal) options.signal = signal;
+
+      let response;
+      try {
+        response = await fetchImpl(url('/api/chat/stream'), options);
+      } catch (cause) {
+        throw new ApiError('Could not reach the server. Check your connection and try again.', {
+          status: 0,
+          ambiguous: true,
+          cause,
+        });
+      }
+
+      if (!response.ok) {
+        let text = '';
+        try {
+          text = await response.text();
+        } catch {
+          text = '';
+        }
+        throw parseHttpErrorBody(text, response.status, response.headers);
+      }
+
+      return consumeChatSseResponse(response, { onStatus });
     },
 
     async listPendingRefunds() {

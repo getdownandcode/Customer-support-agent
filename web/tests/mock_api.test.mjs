@@ -9,10 +9,11 @@ import {
   createSingleFlight,
   getOrCreateConversationId,
   isValidConversationId,
+  reconcileRecoveredHistory,
   submitRefundDecision,
 } from '../core.js';
 import { createEl, replaceChildren } from '../dom.js';
-import { actionView, formatRs, messageView, orderStatusLabel } from '../view-models.js';
+import { actionView, formatRs, messageView, orderStatusLabel, sanitizeStatusMessage } from '../view-models.js';
 import { FakeDocument } from './fake_dom.mjs';
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -626,6 +627,23 @@ test('refund decision flow refreshes lists and surfaces server outcomes', async 
   });
   assert.equal(undefinedRefresh.refreshed, false);
   assert.equal(undefinedRefresh.refreshFailed, true);
+});
+
+test('status sanitizer hides internal tool and model jargon', () => {
+  assert.equal(sanitizeStatusMessage('Checking your orders…'), 'Checking your orders…');
+  assert.equal(sanitizeStatusMessage('Calling request_refund tool'), 'Working on your request…');
+  assert.equal(sanitizeStatusMessage('Querying pgvector index'), 'Working on your request…');
+  assert.equal(sanitizeStatusMessage('Waiting for gemini response'), 'Working on your request…');
+  assert.equal(sanitizeStatusMessage('   '), 'Working on your request…');
+});
+
+test('reconcileRecoveredHistory classifies unchanged, partial and committed turns', () => {
+  assert.deepEqual(reconcileRecoveredHistory([], 0), { status: 'unchanged', newMessages: [] });
+  const userMsg = { id: 1, role: 'user', content: 'Hi' };
+  const assistantMsg = { id: 2, role: 'assistant', content: 'Hello' };
+  assert.equal(reconcileRecoveredHistory([userMsg], 1).status, 'unchanged');
+  assert.equal(reconcileRecoveredHistory([userMsg], 0).status, 'partial');
+  assert.equal(reconcileRecoveredHistory([userMsg, assistantMsg], 0).status, 'committed');
 });
 
 test('pages include exact sample questions, local assets and accessible live regions', async () => {
