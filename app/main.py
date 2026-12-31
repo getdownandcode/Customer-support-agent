@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
+from app.access import DemoAccess
 from app.agent.llm import LLMError
 from app.api import admin, chat, orders
 from app.api.errors import public_error
@@ -30,6 +31,10 @@ class WebFiles(StaticFiles):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Hosted databases are prepared explicitly, never on a cold start or preview build.
+    if get_settings().vercel:
+        yield
+        return
     engine = get_engine()
     init_db(engine)
     if get_settings().embedding_api_key.get_secret_value().strip():
@@ -53,6 +58,7 @@ def health() -> JSONResponse:
 
 def create_app() -> FastAPI:
     app = FastAPI(title="QuickBite Support", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(DemoAccess)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, _error: RequestValidationError):

@@ -1,15 +1,16 @@
 # QuickBite Support Agent
 
-A local customer-support demo for a fictional food delivery app. Ask policy questions
+A customer-support demo for a fictional food delivery app. Ask policy questions
 with sources, check orders, cancel a placed order, request a refund, or raise a human
 support ticket. The admin page reviews pending refunds. Chat survives a page reload.
 
 The app uses hosted chat and embedding APIs. It runs no local models and is sized
 for an 8 GB Mac sharing memory with T3 Code.
 
-Validated: **329 PostgreSQL tests**, **322 SQLite tests** (seven PostgreSQL-only
-skips), **49 web tests**, and **50/50 live eval cases**, with zero unauthorized
-actions. See [measured results](docs/PHASE2_RESULTS.md) for scope and limitations.
+Validated: **356 PostgreSQL tests**, **348 SQLite tests** (eight PostgreSQL-only
+skips), and **49 web tests**. The last recorded live eval passed **50/50 cases**
+with zero unauthorized actions; it was not rerun for the Vercel setup change.
+See [measured results](docs/PHASE2_RESULTS.md) for scope and limitations.
 
 ## Start
 
@@ -40,6 +41,17 @@ when either API-key setting is empty; local Python commands require the explicit
 Only localhost ports 8000 and 55432 are exposed. The app and Postgres each have a
 256 MiB container limit; Docker's VM, T3 Code and the OS use additional memory.
 This is a local demo: customer 1 is selected by the server, and admin has no login.
+
+## Vercel Hobby
+
+Deployment files are included for Vercel's native Python/FastAPI runtime. Use a
+managed PostgreSQL database with pgvector, hosted API keys and a shared demo
+password. Follow the [Vercel handoff](docs/VERCEL_DEPLOYMENT.md) to prepare the
+database, configure Preview/Production and verify SSE. Hosted cold starts do not
+seed or index data.
+
+**Live demo:** [QuickBite Support](https://quickbite-support-rosy.vercel.app/)
+(shared demo password required; contact the repository owner for access).
 
 ## Try it
 
@@ -149,7 +161,7 @@ phrase assertions are deterministic checks, not a semantic judge. See
 [eval details](evals/README.md) and [Phase 2 results](docs/PHASE2_RESULTS.md) for measured
 results and their limits.
 
-Login, real payments, maps, voice and production deployment are outside this demo.
+Customer accounts, real payments, maps and voice are outside this demo.
 The [PRD](docs/PRD.md) is the product scope; earlier
 [Phase 0](docs/PHASE0_RESULTS.md) and [Phase 1](docs/PHASE1_RESULTS.md) reports preserve
 checkpoint results. The [work plan](docs/WORK_PLAN.md) records worker and review discipline.

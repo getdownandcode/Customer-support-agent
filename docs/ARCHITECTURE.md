@@ -10,6 +10,7 @@ separate vector service is required.
 | Code | Responsibility |
 |---|---|
 | `app/main.py` | Startup, safe HTTP errors, health and static pages |
+| `app/access.py` | Whole-demo password guard on Vercel; bypassed locally |
 | `app/api/` | Thin chat, customer-order and local-admin routes |
 | `app/api/stream.py` | SSE progress, worker-lifetime transactions and disconnect cleanup |
 | `app/agent/llm.py` | OpenAI-compatible HTTP client with bounded timeouts/retries |
@@ -20,6 +21,7 @@ separate vector service is required.
 | `app/models.py`, `schemas.py`, `db.py` | Storage constraints, JSON contracts and transactions |
 | `web/` | Chat/orders and admin controllers, text-only DOM rendering |
 | `scripts/seed.py` | Relative-time demo reset; preserves policy chunks |
+| `scripts/prepare_vercel.py` | Explicit hosted setup, empty-only seed, index and read-only check |
 | `evals/` | 50-case live runner, independent mutation audit and deterministic grading |
 
 The API never chooses eligibility or amounts. The LLM never controls customer IDs,
@@ -83,7 +85,7 @@ refusals, quantities, approval threshold, duplicates, ownership, locking and rol
 
 ## Policy retrieval
 
-At startup, `init_db` creates missing tables and the vector extension. If an embedding
+At local startup, `init_db` creates missing tables and the vector extension. If an embedding
 key exists, policies are split by `##` headings and indexed. Unchanged content/model
 vectors are reused. Changed vectors are validated before atomic replacement.
 Changing the embedding model requires re-indexing; search filters by model ID.
@@ -97,6 +99,15 @@ acknowledge unsupported topics and offer a ticket.
 An embedding outage during startup logs a safe warning while orders/admin remain
 available. Existing cached vectors remain. `/health` checks the database, not hosted
 model readiness; indexing can be retried with `python -m app.rag.ingest`.
+
+On Vercel, builds and cold starts skip this setup. A separate preparation command
+creates the schema, seeds only an empty database and indexes policies before
+deployment. The app uses managed PostgreSQL/pgvector through a provider pooler;
+SQLAlchemy retains no idle connections. Hosted requests use shorter provider
+timeouts without automatic retries, plus transaction-local statement/lock limits.
+All hosted pages/assets/API routes except `/health` pass through one shared demo
+password guard. This does not add customer identity or separate admin roles.
+See [Vercel deployment](VERCEL_DEPLOYMENT.md) for exact settings and limitations.
 
 ## HTTP surface
 

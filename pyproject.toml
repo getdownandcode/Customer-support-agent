@@ -23,6 +23,13 @@ dev = [
 [tool.uv]
 package = false
 
+[tool.vercel]
+entrypoint = "app.main:app"
+
+[tool.vercel.fastapi.static]
+# All files pass through the shared-demo password guard, including /admin.html.
+cdn = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

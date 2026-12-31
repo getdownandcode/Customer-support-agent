@@ -111,22 +111,20 @@ class OpenAICompatibleClient:
         base_url: str | None = None,
         api_key: SecretStr | str | None = None,
         model: str | None = None,
-        timeout: float | httpx.Timeout = DEFAULT_TIMEOUT_SECONDS,
-        max_retries: int = DEFAULT_MAX_RETRIES,
+        timeout: float | httpx.Timeout | None = None,
+        max_retries: int | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
-        settings = (
-            get_settings() if (base_url is None or api_key is None or model is None) else None
-        )
+        settings = get_settings()
+        if timeout is None:
+            timeout = 15.0 if settings.vercel else DEFAULT_TIMEOUT_SECONDS
+        if max_retries is None:
+            max_retries = 0 if settings.vercel else DEFAULT_MAX_RETRIES
         self._base_url = _validate_base_url(
-            base_url if base_url is not None else settings.llm_base_url  # type: ignore[union-attr]
+            base_url if base_url is not None else settings.llm_base_url
         )
-        self._api_key = _validate_api_key(
-            api_key if api_key is not None else settings.llm_api_key  # type: ignore[union-attr]
-        )
-        self._model = _validate_model(
-            model if model is not None else settings.llm_model  # type: ignore[union-attr]
-        )
+        self._api_key = _validate_api_key(api_key if api_key is not None else settings.llm_api_key)
+        self._model = _validate_model(model if model is not None else settings.llm_model)
         if not isinstance(max_retries, int) or isinstance(max_retries, bool):
             raise LLMConfigurationError("max_retries must be an integer.")
         if max_retries < 0 or max_retries > MAX_ALLOWED_RETRIES:
