@@ -27,11 +27,14 @@ class PreparationError(ValueError):
 def validate_settings(settings: Settings, *, check_only: bool = False) -> None:
     if not settings.vercel:
         raise ValueError("Set VERCEL=1 for hosted preparation.")
+    if settings.local_demo_misconfigured:
+        raise ValueError("LOCAL_DEMO_MODE cannot be enabled on Vercel.")
     settings.hosted_database_url()
     if check_only:
         return
-    if len(settings.demo_access_password.get_secret_value()) < 16:
-        raise ValueError("Set DEMO_ACCESS_PASSWORD to a random value of at least 16 characters.")
+    oidc_error = settings.oidc_config_error()
+    if oidc_error is not None:
+        raise ValueError(oidc_error)
     for name in ("llm_api_key", "embedding_api_key"):
         if not getattr(settings, name).get_secret_value().strip():
             raise ValueError(f"Set {name.upper()}.")
@@ -99,9 +102,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Pydantic errors can contain input values. Never echo configuration/secrets.
         needed = "VERCEL=1 and an explicit PostgreSQL DATABASE_URL with sslmode=require or stricter"
         if not args.check:
-            needed += ", LLM_API_KEY, EMBEDDING_API_KEY and a 16+ character DEMO_ACCESS_PASSWORD"
+            needed += (
+                ", LLM_API_KEY, EMBEDDING_API_KEY, HTTPS PUBLIC_BASE_URL, HTTPS OIDC_ISSUER, "
+                "OIDC_CLIENT_ID and OIDC_CLIENT_SECRET (with LOCAL_DEMO_MODE unset)"
+            )
         print(
-            f"Hosted settings are incomplete. Set {needed}. See docs/VERCEL_DEPLOYMENT.md.",
+            f"Hosted settings are incomplete. Set {needed}. See docs/AUTH_SETUP.md.",
             file=sys.stderr,
         )
         return 1
