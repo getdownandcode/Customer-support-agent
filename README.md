@@ -13,14 +13,18 @@ If your agent can't run subagents, run each Phase 1 task in its own thread on it
 ## You need
 Docker, and an API key for an LLM that supports tool calling.
 
-## Current checkpoint: Phase 0
+## Current checkpoint: Phase 1
 
-Foundation checks: 20 tests pass on SQLite and the same 20 pass on PostgreSQL/pgvector.
-See [Phase 0 validation and deferred work](docs/PHASE0_RESULTS.md).
+The four worker PRs are reviewed and merged: business services, hosted policy
+retrieval, the confirmation-enforced agent, and the chat/admin UI. Validation:
+**275 Python tests pass on PostgreSQL**, **269 pass on SQLite** (six Postgres-only
+skips), and **23 web mock/controller tests pass**.
 
-The foundation includes Postgres/pgvector, UTC database models, a resettable demo seed,
-shared schemas and unimplemented interfaces for the four Phase 1 workers. Chat,
-business services, retrieval, admin and the web UI are not implemented yet.
+The HTTP feature endpoints and static-page routing are still Phase 2 work. The
+running server currently exposes the foundation health endpoint. Live-model use-case
+checks, the 50-case eval, and the final code/documentation review remain for Phase 2.
+See [Phase 1 results](docs/PHASE1_RESULTS.md) and the earlier
+[foundation report](docs/PHASE0_RESULTS.md).
 
 Start the foundation:
 
@@ -53,8 +57,8 @@ orders relative to the current time and clear refunds, tickets and messages:
 docker compose run --rm seed python -m scripts.seed
 ```
 
-Policy chunks are preserved by the operational data reset. Policy ingestion is added
-in Phase 1 and connected in Phase 2. Postgres and HTTP ports bind to localhost only.
+Policy chunks are preserved by the operational data reset. Policy ingestion is
+implemented and will be connected during Phase 2. Postgres and HTTP ports bind to localhost only.
 
 Local checks (Python 3.12 and uv):
 
@@ -64,10 +68,12 @@ uv run pytest -q
 uv run ruff check .
 uv run ruff format --check .
 docker compose config --quiet
+node --test web/tests/*.test.mjs
 ```
 
-The unit tests use SQLite with foreign keys enabled and a JSON vector adapter; actual
-deployment uses PostgreSQL and `vector(384)`. Retrieval tests inject fake embeddings.
+Python tests use SQLite with foreign keys enabled and a JSON vector adapter; actual
+deployment uses PostgreSQL and `vector(384)`. Agent and retrieval tests inject fake
+models; web tests need Node 18+ and no package installation. CI uses Node 24.
 The original local BGE requirement was replaced by hosted embeddings for the user's
 8 GB Mac. See [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings).
 

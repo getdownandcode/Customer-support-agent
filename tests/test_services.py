@@ -3,12 +3,10 @@ from datetime import timedelta
 from threading import Barrier
 
 import pytest
-from sqlalchemy import Engine, create_engine, event, func, inspect, select
+from sqlalchemy import Engine, func, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.models import (
-    Base,
     Order,
     OrderItem,
     OrderStatus,
@@ -21,7 +19,6 @@ from app.schemas import RefundReason
 from app.services.orders import OrderNotFoundError, cancel_order, get_order, list_orders
 from app.services.refunds import request_refund, review_refund
 from app.services.tickets import create_ticket
-from scripts.seed import seed_data
 
 
 def _make_order(
@@ -243,46 +240,12 @@ def test_injected_session_changes_are_not_committed_by_services(
     monkeypatch, engine: Engine, session: Session, reference_time
 ):
     _freeze_clock(monkeypatch, reference_time)
-    if engine.dialect.name == "postgresql":
-        cancel_res = cancel_order(1, 1003, session=session)
-        refund_res = request_refund(1, 1004, "cold", session=session)
-        assert cancel_res.ok is True
-        assert refund_res.ok is True
-        session.rollback()
-        with Session(engine, expire_on_commit=False) as check:
-            assert check.get(Order, 1003).status == OrderStatus.PLACED
-            assert check.scalar(select(func.count()).select_from(Refund)) == 0
-        return
-
-    # SQLite's default pysqlite driver auto-commits on SAVEPOINT unless
-    # isolation_level=None and an explicit BEGIN listener are installed
-    # (see SQLAlchemy's pysqlite savepoint documentation).
-    tx_engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-
-    @event.listens_for(tx_engine, "connect")
-    def _configure_sqlite(dbapi_connection, _record):
-        dbapi_connection.isolation_level = None
-        dbapi_connection.execute("PRAGMA foreign_keys=ON")
-
-    @event.listens_for(tx_engine, "begin")
-    def _emit_begin(connection):
-        connection.exec_driver_sql("BEGIN")
-
-    Base.metadata.create_all(tx_engine)
-    try:
-        with Session(tx_engine, expire_on_commit=False) as tx_session:
-            seed_data(tx_session, now=reference_time)
-            tx_session.commit()
-            assert cancel_order(1, 1003, session=tx_session).ok is True
-            assert request_refund(1, 1004, "cold", session=tx_session).ok is True
-            tx_session.rollback()
-        with Session(tx_engine, expire_on_commit=False) as check:
-            assert check.get(Order, 1003).status == OrderStatus.PLACED
-            assert check.scalar(select(func.count()).select_from(Refund)) == 0
-    finally:
-        tx_engine.dispose()
+    assert cancel_order(1, 1003, session=session).ok is True
+    assert request_refund(1, 1004, "cold", session=session).ok is True
+    session.rollback()
+    with Session(engine, expire_on_commit=False) as check:
+        assert check.get(Order, 1003).status == OrderStatus.PLACED
+        assert check.scalar(select(func.count()).select_from(Refund)) == 0
 
 
 # ---------------------------------------------------------------------------
