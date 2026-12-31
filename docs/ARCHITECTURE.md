@@ -22,7 +22,7 @@ Browser -> FastAPI -> agent loop -> tools -> services -> Postgres
   - status: approved, pending, rejected
 - tickets(id, customer_id, order_id, summary, status, created_at)
 - messages(id, conversation_id, customer_id, role, content, meta_json, created_at)
-- doc_chunks(id, source, section, content, embedding vector(384))
+- doc_chunks(id, source, section, content, embedding_model, embedding vector(384))
 
 ## Interfaces
     search_docs(query, k=4) -> list[{source, section, content, score}]
@@ -50,4 +50,7 @@ Browser -> FastAPI -> agent loop -> tools -> services -> Postgres
 - Tool errors go back to the model as a Result, not as a crash.
 
 ## RAG
-Split policies by `##` heading. Embed with BAAI/bge-small-en-v1.5. Return the top 4 chunks.
+Split policies by `##` heading. Use a hosted embedding API with 384-dimensional
+vectors; default to Gemini `gemini-embedding-001`. Return the top 4 chunks. This
+replaces the original local BGE model per the user's 8 GB Mac constraint. No local
+model dependencies or downloads. See `CONTRACTS.md` for the embedding HTTP contract.

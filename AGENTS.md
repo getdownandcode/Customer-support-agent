@@ -4,7 +4,13 @@
 docs/PRD.md, docs/ARCHITECTURE.md, docs/TASKS.md
 
 ## Stack
-Python 3.12, FastAPI, SQLAlchemy 2, Postgres with pgvector, sentence-transformers, plain HTML/CSS/JS, pytest, Docker Compose.
+Python 3.12, FastAPI, SQLAlchemy 2, Postgres with pgvector, hosted embedding APIs, plain HTML/CSS/JS, pytest, Docker Compose.
+
+## Hardware constraint (user update)
+- Target an 8 GB Mac running T3 Code alongside the project.
+- All chat and embedding models run through hosted APIs. No local model downloads,
+  sentence-transformers, PyTorch, Ollama or model-serving containers.
+- Keep app and database containers small; do not change system or Docker VM memory settings.
 
 ## Rules
 - No agent framework. Write the tool-calling loop yourself.

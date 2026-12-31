@@ -1,0 +1,56 @@
+name: quickbite-support
+
+x-app: &app
+  build: .
+  init: true
+  mem_limit: 256m
+  cpus: 1.0
+  environment:
+    DATABASE_URL: postgresql+psycopg://quickbite:quickbite@db:5432/quickbite
+    LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_MODEL: ${LLM_MODEL:-}
+    EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://generativelanguage.googleapis.com/v1beta}
+    EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-${GEMINI_API_KEY:-}}
+    EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    mem_limit: 256m
+    cpus: 1.0
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=30"]
+    environment:
+      POSTGRES_USER: quickbite
+      POSTGRES_PASSWORD: quickbite
+      POSTGRES_DB: quickbite
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quickbite -d quickbite"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  seed:
+    <<: *app
+    command: ["python", "-m", "scripts.seed", "--if-empty"]
+    depends_on:
+      db:
+        condition: service_healthy
+  app:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  postgres:
