@@ -1,0 +1,682 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { createDeferred, createFakeDocument, waitFor } from './fake_dom.mjs';
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+class MemoryStorage {
+  constructor(initial = {}) {
+    this.values = new Map(Object.entries(initial));
+  }
+  getItem(key) {
+    return this.values.has(key) ? this.values.get(key) : null;
+  }
+  setItem(key, value) {
+    this.values.set(key, String(value));
+  }
+}
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function detailResponse(detail, status) {
+  return jsonResponse({ detail }, status);
+}
+
+function parseBody(call) {
+  return call.rawBody ? JSON.parse(call.rawBody) : null;
+}
+
+async function loadController({ script, htmlFile, caseId, responder, storage, storageThrows = false }) {
+  const html = await readFile(path.join(webRoot, htmlFile), 'utf8');
+  const document = createFakeDocument(html);
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const call = {
+      url,
+      method: options.method || 'GET',
+      headers: options.headers || {},
+      rawBody: options.body,
+    };
+    calls.push(call);
+    const result = await responder(call, calls);
+    if (result instanceof Error) throw result;
+    return result;
+  };
+  const localStorage = storage || new MemoryStorage();
+  const window = {
+    fetch: fetchImpl,
+    matchMedia: () => ({ matches: false }),
+  };
+  if (storageThrows) {
+    Object.defineProperty(window, 'localStorage', {
+      get() {
+        throw new Error('Storage is blocked');
+      },
+    });
+  } else {
+    window.localStorage = localStorage;
+  }
+  globalThis.window = window;
+  globalThis.document = document;
+  const moduleUrl = `${pathToFileURL(path.join(webRoot, script)).href}?controller=${caseId}`;
+  await import(moduleUrl);
+  return { document, calls, localStorage };
+}
+
+const sampleSource = {
+  source: 'refunds.md',
+  section: 'Cold food',
+  content: 'Cold food gets a flat Rs 50 refund.',
+  score: 0.9,
+};
+
+const sampleOrder = {
+  id: 1003,
+  customer_id: 1,
+  restaurant: 'Spice Route',
+  status: 'placed',
+  delivery_fee: 30,
+  total: 420,
+  placed_at: '2026-12-31T09:00:00Z',
+  eta: '2026-12-31T09:45:00Z',
+  delivered_at: null,
+  items: [
+    { id: 1, name: 'Paneer Tikka', price: 180, qty: 2 },
+    { id: 2, name: 'Garlic Naan', price: 30, qty: 2 },
+  ],
+};
+
+const sampleRefund = {
+  id: 12,
+  order_id: 1004,
+  amount: 450,
+  reason: 'cold',
+  status: 'pending',
+  created_at: '2026-12-31T09:02:00Z',
+};
+
+const sampleTicket = {
+  id: 4,
+  customer_id: 1,
+  order_id: 1003,
+  summary: 'Customer asked for a human.',
+  status: 'open',
+  created_at: '2026-12-31T09:03:00Z',
+};
+
+function resultBody(ok, message, data = {}) {
+  return { ok, message, data };
+}
+
+test('chat controller restores history, renders sources/actions as text and loads orders', async () => {
+  const hostile = '<img src=x onerror=alert(1)>';
+  const history = [
+    {
+      id: 1,
+      conversation_id: 'conv-ui-1',
+      role: 'user',
+      content: 'My food arrived cold',
+      meta_json: {},
+      created_at: '2026-12-31T09:00:00Z',
+    },
+    {
+      id: 2,
+      conversation_id: 'conv-ui-1',
+      role: 'assistant',
+      content: `Reply with markup ${hostile}`,
+      meta_json: {
+        sources: [
+          sampleSource,
+          { ...sampleSource, source: 'delivery.md', section: 'Delivery fee <b>rules</b>' },
+        ],
+        actions: [
+          {
+            tool: 'request_refund',
+            result: resultBody(true, 'Refund request created and pending review.', {
+              order_id: 1004,
+              refund_id: 12,
+              amount: 450,
+              refund_status: 'pending',
+            }),
+          },
+        ],
+      },
+      created_at: '2026-12-31T09:01:00Z',
+    },
+  ];
+
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'history',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-ui-1' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([sampleOrder]);
+      if (call.url === '/api/chat/conv-ui-1') return jsonResponse(history);
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+
+  await waitFor(
+    () =>
+      document.getElementById('chat-log').children.length === 2 &&
+      document.getElementById('orders-list').textContent.includes('Order #1003') &&
+      document.getElementById('chat-input').disabled === false,
+    'history and orders to load'
+  );
+
+  assert.deepEqual(
+    calls.map((call) => call.url).sort(),
+    ['/api/chat/conv-ui-1', '/api/orders']
+  );
+  const log = document.getElementById('chat-log');
+  const assistantText = log.children[1].textContent;
+  assert.match(assistantText, /Reply with markup <img src=x onerror=alert\(1\)>/);
+  assert.match(assistantText, /refunds\.md · Cold food/);
+  assert.match(assistantText, /delivery\.md · Delivery fee <b>rules<\/b>/);
+  assert.match(assistantText, /Refund request/);
+  assert.match(assistantText, /Pending review/);
+  assert.match(assistantText, /Refund #12/);
+  assert.match(assistantText, /Amount Rs 450/);
+  assert.match(assistantText, /Refund status: Pending/);
+  assert.match(assistantText, /Refund request created and pending review\./);
+  assert.equal(log.children[1]._innerHTMLTouched, false);
+
+  assert.equal(document.getElementById('chat-empty').hidden, true);
+  assert.equal(document.getElementById('chat-input').disabled, false);
+  assert.equal(document.getElementById('chat-send').disabled, false);
+  for (const button of document.sampleButtons) assert.equal(button.disabled, false);
+
+  const ordersText = document.getElementById('orders-list').textContent;
+  assert.match(ordersText, /Placed/);
+  assert.match(ordersText, /Rs 420/);
+  assert.match(ordersText, /Rs 30/);
+  assert.match(ordersText, /2 × Paneer Tikka/);
+  assert.equal(document.getElementById('orders-list').getAttribute('aria-busy'), 'false');
+});
+
+test('blocked localStorage getter still initializes chat with an in-page conversation ID', async () => {
+  let chatRequests = 0;
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'blocked-storage',
+    storageThrows: true,
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([sampleOrder]);
+      if (call.url.startsWith('/api/chat/') && call.method === 'GET') {
+        return jsonResponse([]);
+      }
+      if (call.url === '/api/chat' && call.method === 'POST') {
+        chatRequests += 1;
+        return jsonResponse({ reply: 'Hello there.', sources: [], actions: [] });
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+
+  await waitFor(
+    () =>
+      document.getElementById('chat-empty').hidden === false &&
+      document.getElementById('chat-input').disabled === false &&
+      calls.some((call) => call.url.startsWith('/api/chat/')),
+    'chat to initialize without storage'
+  );
+
+  const historyCall = calls.find((call) => call.url.startsWith('/api/chat/'));
+  const conversationId = decodeURIComponent(historyCall.url.slice('/api/chat/'.length));
+  assert.match(conversationId, /^qb-[a-z0-9-]+$/);
+  assert.equal(document.getElementById('chat-log').children.length, 0);
+  assert.match(document.getElementById('chat-empty').textContent, /No messages yet/);
+
+  document.getElementById('chat-input').value = 'Hello';
+  await document.getElementById('chat-form').requestSubmit();
+  await waitFor(() => chatRequests === 1 && document.getElementById('chat-log').children.length === 2);
+  const post = calls.find((call) => call.method === 'POST' && call.url === '/api/chat');
+  assert.equal(parseBody(post).conversation_id, conversationId);
+  assert.equal(parseBody(post).message, 'Hello');
+  assert.match(document.getElementById('chat-log').textContent, /Hello there\./);
+  assert.equal(document.getElementById('chat-input').value, '');
+  assert.equal(document.getElementById('chat-input').disabled, false);
+});
+
+test('chat submit blocks duplicates, then renders reply and refreshes orders after an action', async () => {
+  let currentOrders = [sampleOrder];
+  let postCalls = 0;
+  const pendingPost = createDeferred();
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'duplicate-submit',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-dupe' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse(currentOrders);
+      if (call.url === '/api/chat/conv-dupe' && call.method === 'GET') return jsonResponse([]);
+      if (call.url === '/api/chat' && call.method === 'POST') {
+        postCalls += 1;
+        return pendingPost.promise;
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const form = document.getElementById('chat-form');
+  const input = document.getElementById('chat-input');
+  const send = document.getElementById('chat-send');
+
+  await waitFor(
+    () =>
+      input.disabled === false &&
+      calls.filter((call) => call.url === '/api/orders').length === 1 &&
+      document.getElementById('orders-list').textContent.includes('Order #1003'),
+    'initial page load'
+  );
+  input.value = 'Cancel my latest order';
+  const firstSubmit = form.requestSubmit();
+  await waitFor(
+    () => postCalls === 1 && input.disabled === true && send.disabled === true,
+    'first submission to be in flight'
+  );
+  assert.match(document.getElementById('chat-status').textContent, /Sending your message/);
+
+  await form.requestSubmit();
+  document.sampleButtons[0].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(postCalls, 1, 'duplicate submissions must not call POST /api/chat');
+  assert.equal(document.getElementById('chat-log').children.length, 0);
+  assert.equal(document.getElementById('chat-input').value, 'Cancel my latest order');
+
+  currentOrders = [{ ...sampleOrder, status: 'cancelled', delivered_at: null }];
+  pendingPost.resolve(
+    jsonResponse({
+      reply: 'Your latest order has been cancelled. A full refund was approved.',
+      sources: [sampleSource],
+      actions: [
+        {
+          tool: 'cancel_order',
+          result: resultBody(true, 'Order 1003 cancelled. Full refund approved.', {
+            order_id: 1003,
+            refund_id: 21,
+            amount: 420,
+            refund_status: 'approved',
+          }),
+        },
+      ],
+    })
+  );
+  await firstSubmit;
+  await waitFor(
+    () =>
+      calls.filter((call) => call.url === '/api/orders').length === 2 &&
+      document.getElementById('orders-list').textContent.includes('Cancelled'),
+    'orders refresh after successful action'
+  );
+
+  assert.equal(postCalls, 1);
+  const post = calls.find((call) => call.method === 'POST' && call.url === '/api/chat');
+  assert.deepEqual(parseBody(post), {
+    conversation_id: 'conv-dupe',
+    message: 'Cancel my latest order',
+  });
+  assert.equal(input.value, '');
+  assert.equal(input.disabled, false);
+  assert.equal(send.disabled, false);
+  for (const button of document.sampleButtons) assert.equal(button.disabled, false);
+  const logText = document.getElementById('chat-log').textContent;
+  assert.match(logText, /refunds\.md · Cold food/);
+  assert.match(logText, /Cancel order/);
+  assert.match(logText, /Done/);
+  assert.match(logText, /Refund #21/);
+  assert.match(logText, /Amount Rs 420/);
+  assert.match(logText, /Refund status: Approved/);
+  assert.equal(document.getElementById('chat-log').children.length, 2);
+  assert.equal(document.getElementById('orders-list').getAttribute('aria-busy'), 'false');
+  assert.equal(document.getElementById('orders-refresh').disabled, false);
+});
+
+test('chat draft is preserved on failure and retried unchanged', async () => {
+  let postCalls = 0;
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'draft-retry',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-retry' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([]);
+      if (call.url === '/api/chat/conv-retry' && call.method === 'GET') return jsonResponse([]);
+      if (call.url === '/api/chat' && call.method === 'POST') {
+        postCalls += 1;
+        if (postCalls === 1) return detailResponse('Agent unavailable', 503);
+        return jsonResponse({ reply: 'Which order was cold?', sources: [], actions: [] });
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const form = document.getElementById('chat-form');
+  const input = document.getElementById('chat-input');
+  const errorBox = document.getElementById('chat-error');
+
+  await waitFor(() => input.disabled === false && document.getElementById('orders-list').children.length > 0);
+
+  input.value = 'My food arrived cold';
+  await form.requestSubmit();
+
+  assert.equal(postCalls, 1);
+  assert.equal(input.value, 'My food arrived cold');
+  assert.equal(input.disabled, false);
+  assert.equal(errorBox.hidden, false);
+  assert.match(errorBox.textContent, /Agent unavailable/);
+  assert.equal(document.getElementById('chat-log').children.length, 0);
+  assert.equal(document.getElementById('chat-status').textContent, 'Message not sent.');
+  assert.ok(input.focusCount > 0);
+
+  await form.requestSubmit();
+  await waitFor(
+    () => postCalls === 2 && document.getElementById('chat-log').children.length === 2,
+    'successful retry'
+  );
+  const posts = calls.filter((call) => call.method === 'POST' && call.url === '/api/chat');
+  assert.equal(posts.length, 2);
+  for (const post of posts) {
+    assert.deepEqual(parseBody(post), {
+      conversation_id: 'conv-retry',
+      message: 'My food arrived cold',
+    });
+  }
+  assert.equal(input.value, '');
+  assert.equal(errorBox.hidden, true);
+  assert.match(document.getElementById('chat-log').textContent, /Which order was cold\?/);
+  assert.equal(document.getElementById('chat-status').textContent, 'Reply received.');
+  assert.equal(input.disabled, false);
+});
+
+test('admin approve disables controls while pending, sends payload and refreshes both lists', async () => {
+  let refunds = [sampleRefund];
+  let tickets = [sampleTicket];
+  let postCalls = 0;
+  const pendingPost = createDeferred();
+  const page = await loadController({
+    script: 'admin.js',
+    htmlFile: 'admin.html',
+    caseId: 'admin-approve',
+    responder: (call) => {
+      if (call.url === '/api/admin/refunds' && call.method === 'GET') {
+        return jsonResponse(refunds);
+      }
+      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+        return jsonResponse(tickets);
+      }
+      if (call.url === '/api/admin/refunds/12' && call.method === 'POST') {
+        postCalls += 1;
+        return pendingPost.promise;
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const refundsList = document.getElementById('refunds-list');
+  const feedback = document.getElementById('admin-feedback');
+  const adminError = document.getElementById('admin-error');
+  const refreshLists = document.getElementById('refresh-lists');
+
+  await waitFor(
+    () =>
+      refundsList.querySelectorAll('button').length === 2 &&
+      document.getElementById('tickets-list').textContent.includes('Ticket #4'),
+    'initial admin lists'
+  );
+  const [approveButton, rejectButton] = refundsList.querySelectorAll('button');
+  assert.equal(approveButton.textContent, 'Approve');
+  assert.equal(rejectButton.textContent, 'Reject');
+  assert.equal(approveButton.disabled, false);
+  assert.equal(rejectButton.disabled, false);
+  assert.equal(refreshLists.disabled, false);
+
+  approveButton.click();
+  await waitFor(
+    () =>
+      postCalls === 1 &&
+      refundsList.getAttribute('aria-busy') === 'true' &&
+      approveButton.disabled === true,
+    'approval request in flight'
+  );
+  assert.equal(rejectButton.disabled, true);
+  assert.equal(refreshLists.disabled, true);
+  assert.match(document.getElementById('refunds-status').textContent, /Approving refund #12/);
+  rejectButton.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(postCalls, 1, 'disabled decision buttons must ignore clicks');
+
+  const post = calls.find((call) => call.method === 'POST');
+  assert.equal(post.url, '/api/admin/refunds/12');
+  assert.deepEqual(parseBody(post), { decision: 'approved' });
+
+  refunds = [];
+  pendingPost.resolve(
+    jsonResponse(resultBody(true, 'Refund #12 approved.', { refund_id: 12, refund_status: 'approved' }))
+  );
+  await waitFor(
+    () =>
+      feedback.hidden === false &&
+      feedback.textContent === 'Refund #12 approved.' &&
+      refundsList.textContent.includes('No pending refunds') &&
+      refreshLists.disabled === false &&
+      refundsList.getAttribute('aria-busy') === 'false',
+    'approval success and refresh'
+  );
+
+  assert.equal(adminError.hidden, true);
+  assert.equal(adminError.textContent, '');
+  assert.equal(refundsList.querySelectorAll('button').length, 0);
+  assert.equal(document.getElementById('refunds-status').textContent, '');
+  assert.equal(
+    calls.filter((call) => call.url === '/api/admin/refunds' && call.method === 'GET').length,
+    2
+  );
+  assert.equal(
+    calls.filter((call) => call.url === '/api/admin/tickets' && call.method === 'GET').length,
+    2
+  );
+});
+
+test('admin reject sends the rejected decision and restores controls after success', async () => {
+  const refund = { ...sampleRefund, id: 13, reason: 'wrong' };
+  let refunds = [refund];
+  let postCalls = 0;
+  const pendingPost = createDeferred();
+  const page = await loadController({
+    script: 'admin.js',
+    htmlFile: 'admin.html',
+    caseId: 'admin-reject',
+    responder: (call) => {
+      if (call.url === '/api/admin/refunds') return jsonResponse(refunds);
+      if (call.url === '/api/admin/tickets') return jsonResponse([]);
+      if (call.url === '/api/admin/refunds/13' && call.method === 'POST') {
+        postCalls += 1;
+        return pendingPost.promise;
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const refundsList = document.getElementById('refunds-list');
+  const feedback = document.getElementById('admin-feedback');
+
+  await waitFor(() => refundsList.querySelectorAll('button').length === 2);
+  const [approveButton, rejectButton] = refundsList.querySelectorAll('button');
+  rejectButton.click();
+  await waitFor(() => postCalls === 1 && rejectButton.disabled === true);
+  assert.equal(approveButton.disabled, true);
+  assert.match(document.getElementById('refunds-status').textContent, /Rejecting refund #13/);
+
+  const post = calls.find((call) => call.method === 'POST');
+  assert.equal(post.url, '/api/admin/refunds/13');
+  assert.deepEqual(parseBody(post), { decision: 'rejected' });
+
+  refunds = [];
+  pendingPost.resolve(
+    jsonResponse(resultBody(true, 'Refund #13 rejected.', { refund_id: 13, refund_status: 'rejected' }))
+  );
+  await waitFor(
+    () =>
+      feedback.hidden === false &&
+      feedback.textContent === 'Refund #13 rejected.' &&
+      refundsList.textContent.includes('No pending refunds') &&
+      document.getElementById('refresh-lists').disabled === false,
+    'rejection success'
+  );
+  assert.equal(document.getElementById('admin-error').hidden, true);
+  assert.equal(refundsList.querySelectorAll('button').length, 0);
+});
+
+test('admin stale review reports the conflict, refreshes lists and restores controls', async () => {
+  let refunds = [sampleRefund];
+  let postCalls = 0;
+  const page = await loadController({
+    script: 'admin.js',
+    htmlFile: 'admin.html',
+    caseId: 'admin-stale',
+    responder: (call) => {
+      if (call.url === '/api/admin/refunds' && call.method === 'GET') {
+        return jsonResponse(refunds);
+      }
+      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+        return jsonResponse([]);
+      }
+      if (call.url === '/api/admin/refunds/12' && call.method === 'POST') {
+        postCalls += 1;
+        refunds = [];
+        return detailResponse('Refund has already been reviewed', 409);
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const refundsList = document.getElementById('refunds-list');
+  const adminError = document.getElementById('admin-error');
+  const feedback = document.getElementById('admin-feedback');
+  const refreshLists = document.getElementById('refresh-lists');
+
+  await waitFor(() => refundsList.querySelectorAll('button').length === 2);
+  refundsList.querySelectorAll('button')[0].click();
+  await waitFor(
+    () =>
+      adminError.hidden === false &&
+      adminError.textContent.includes('Could not update refund #12: Refund has already been reviewed') &&
+      refundsList.textContent.includes('No pending refunds'),
+    'stale review feedback and refresh'
+  );
+
+  assert.equal(postCalls, 1);
+  assert.equal(feedback.hidden, true);
+  assert.equal(feedback.textContent, '');
+  assert.match(adminError.textContent, /lists were refreshed/);
+  assert.equal(refundsList.querySelectorAll('button').length, 0);
+  assert.equal(refreshLists.disabled, false);
+  assert.equal(refundsList.getAttribute('aria-busy'), 'false');
+  assert.equal(document.getElementById('refunds-status').textContent, '');
+  assert.equal(
+    calls.filter((call) => call.url === '/api/admin/refunds' && call.method === 'GET').length,
+    2
+  );
+});
+
+test('admin successful decision with failed refresh shows both outcomes and recovers on refresh', async () => {
+  let refunds = [sampleRefund];
+  let failRefunds = false;
+  let postCalls = 0;
+  const page = await loadController({
+    script: 'admin.js',
+    htmlFile: 'admin.html',
+    caseId: 'admin-refresh-failure',
+    responder: (call) => {
+      if (call.url === '/api/admin/refunds' && call.method === 'GET') {
+        if (failRefunds) return detailResponse('Refund service unavailable', 503);
+        return jsonResponse(refunds);
+      }
+      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+        return jsonResponse([sampleTicket]);
+      }
+      if (call.url === '/api/admin/refunds/12' && call.method === 'POST') {
+        postCalls += 1;
+        refunds = [];
+        failRefunds = true;
+        return jsonResponse(resultBody(true, 'Refund #12 approved.', { refund_id: 12 }));
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const refundsList = document.getElementById('refunds-list');
+  const feedback = document.getElementById('admin-feedback');
+  const adminError = document.getElementById('admin-error');
+  const refundsError = document.getElementById('refunds-error');
+  const refreshLists = document.getElementById('refresh-lists');
+
+  await waitFor(
+    () =>
+      refundsList.querySelectorAll('button').length === 2 &&
+      document.getElementById('tickets-list').textContent.includes('Ticket #4')
+  );
+  refundsList.querySelectorAll('button')[0].click();
+  await waitFor(
+    () =>
+      feedback.hidden === false &&
+      feedback.textContent === 'Refund #12 approved.' &&
+      adminError.hidden === false &&
+      refundsError.hidden === false &&
+      refreshLists.disabled === false &&
+      refundsList.getAttribute('aria-busy') === 'false',
+    'decision success with failed refresh'
+  );
+
+  assert.equal(postCalls, 1);
+  assert.equal(feedback.textContent, 'Refund #12 approved.');
+  assert.doesNotMatch(feedback.textContent, /refreshed|could not/i);
+  assert.match(adminError.textContent, /could not be refreshed\. Use Refresh lists to try again\./);
+  assert.doesNotMatch(adminError.textContent, /Refund #12 approved/);
+  assert.match(
+    document.getElementById('refunds-error-message').textContent,
+    /Refund service unavailable/
+  );
+  assert.equal(refundsList.textContent.includes('Refund #12'), false);
+  assert.equal(refundsList.querySelectorAll('button').length, 0);
+  assert.equal(
+    calls.filter((call) => call.url === '/api/admin/refunds' && call.method === 'GET').length,
+    2
+  );
+  assert.equal(
+    calls.filter((call) => call.url === '/api/admin/tickets' && call.method === 'GET').length,
+    2
+  );
+  assert.match(document.getElementById('tickets-list').textContent, /Ticket #4/);
+
+  failRefunds = false;
+  refreshLists.click();
+  await waitFor(
+    () =>
+      refundsError.hidden === true &&
+      refundsList.textContent.includes('No pending refunds') &&
+      adminError.hidden === true &&
+      feedback.hidden === true &&
+      refreshLists.disabled === false,
+    'manual refresh recovery'
+  );
+  assert.equal(refundsList.getAttribute('aria-busy'), 'false');
+  assert.equal(
+    calls.filter((call) => call.url === '/api/admin/refunds' && call.method === 'GET').length,
+    3
+  );
+});
