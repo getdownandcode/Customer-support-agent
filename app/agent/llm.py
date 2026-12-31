@@ -1,3 +1,4 @@
+import time
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -23,6 +24,13 @@ class LLMConfigurationError(LLMError):
 
 class LLMRequestError(LLMError):
     """Raised when the hosted LLM HTTP request fails or times out."""
+
+    def __init__(
+        self, message: str, *, status_code: int | None = None, retry_after: int | None = None
+    ):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
 
 
 class LLMResponseError(LLMError):
@@ -195,11 +203,19 @@ class OpenAICompatibleClient:
                     message = _redact_secret("LLM API connection failed.", secret)
                     raise LLMRequestError(message) from exc
 
+                header = response.headers.get("Retry-After", "")
+                retry_after = int(header) if header.isascii() and header.isdigit() else None
                 if response.status_code in RETRYABLE_STATUS_CODES and attempt + 1 < attempts:
-                    continue
+                    delay = retry_after if retry_after is not None else 2**attempt
+                    # Longer waits belong to the caller; never retry earlier than requested.
+                    if delay <= 5:
+                        time.sleep(delay)
+                        continue
                 if response.is_error:
                     raise LLMRequestError(
-                        f"LLM API request failed with status {response.status_code}."
+                        f"LLM API request failed with status {response.status_code}.",
+                        status_code=response.status_code,
+                        retry_after=retry_after,
                     )
                 return response
             raise LLMRequestError("LLM API request failed after bounded retries.")

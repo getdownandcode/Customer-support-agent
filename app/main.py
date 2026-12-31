@@ -57,6 +57,13 @@ def create_app() -> FastAPI:
     @app.exception_handler(LLMError)
     async def llm_error(_request: Request, error: LLMError):
         logger.warning("Support chat unavailable (%s).", type(error).__name__)
+        if getattr(error, "status_code", None) == 429:
+            seconds = getattr(error, "retry_after", None) or 30
+            return JSONResponse(
+                {"detail": f"Support chat is busy. Please retry in {seconds} seconds."},
+                503,
+                headers={"Retry-After": str(seconds)},
+            )
         status = 503 if isinstance(error, LLMConfigurationError) else 502
         return JSONResponse(
             {"detail": "Support chat is temporarily unavailable. Please retry."}, status

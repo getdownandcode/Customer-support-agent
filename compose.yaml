@@ -9,7 +9,7 @@ x-app: &app
     DATABASE_URL: postgresql+psycopg://quickbite:quickbite@db:5432/quickbite
     LLM_BASE_URL: ${LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai}
     LLM_API_KEY: ${LLM_API_KEY:-${GEMINI_API_KEY:-}}
-    LLM_MODEL: ${LLM_MODEL:-gemini-helium}
+    LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
     EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://generativelanguage.googleapis.com/v1beta}
     EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-${GEMINI_API_KEY:-}}
     EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}

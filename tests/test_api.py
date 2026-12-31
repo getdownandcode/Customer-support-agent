@@ -90,7 +90,12 @@ def test_chat_sources_survive_reload_and_history_is_customer_scoped(client, monk
 
 
 @pytest.mark.parametrize(
-    "decision,expected", [("Yes", OrderStatus.CANCELLED), ("No", OrderStatus.PLACED)]
+    "decision,expected",
+    [
+        ("Yes", OrderStatus.CANCELLED),
+        ("No", OrderStatus.PLACED),
+        ("nahi rehne do", OrderStatus.PLACED),
+    ],
 )
 def test_confirmation_is_a_separate_persisted_turn(client, monkeypatch, engine, decision, expected):
     monkeypatch.setattr(
@@ -105,6 +110,11 @@ def test_confirmation_is_a_separate_persisted_turn(client, monkeypatch, engine, 
         assert db.get(Order, 1003).status == OrderStatus.PLACED
         assert db.scalar(select(func.count()).select_from(Refund)) == 0
     assert client.get("/api/chat/api-test").json()[-1]["meta_json"]["pending_action"]
+
+    def unavailable_provider():
+        pytest.fail("Stored confirmations and denials must not construct an LLM client")
+
+    monkeypatch.setattr(loop, "OpenAICompatibleClient", unavailable_provider)
     response = send(client, decision)
     assert response.status_code == 200
     with Session(engine) as db:
@@ -201,6 +211,7 @@ def test_missing_refund_and_invalid_history(client):
     [
         (LLMConfigurationError("private key"), 503),
         (LLMRequestError("private key"), 502),
+        (LLMRequestError("private key", status_code=429), 503),
     ],
 )
 def test_model_failure_rolls_back_turn_and_returns_safe_error(
@@ -219,6 +230,8 @@ def test_model_failure_rolls_back_turn_and_returns_safe_error(
     response = send(client, "Hello")
     assert response.status_code == status
     assert "private" not in response.text
+    if getattr(error, "status_code", None) == 429:
+        assert response.headers["Retry-After"] == "30"
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(Message)) == 0
         assert db.scalar(select(func.count()).select_from(Ticket)) == 0
