@@ -594,7 +594,92 @@ test('ambiguous SSE disconnect with unchanged history preserves draft and never 
   assert.equal(document.getElementById('chat-log').children.length, 0);
 });
 
-test('ambiguous SSE disconnect with failed history recovery keeps draft safe and warns user', async () => {
+test('ambiguous SSE disconnect holds single-flight gate during delayed history check', async () => {
+  let historyCalls = 0;
+  let streamCalls = 0;
+  const pendingRecoveryHistory = createDeferred();
+  const committedHistory = [
+    {
+      id: 20,
+      conversation_id: 'conv-race',
+      role: 'user',
+      content: 'Yes, cancel my order',
+      meta_json: {},
+      created_at: '2026-12-31T09:00:00Z',
+    },
+    {
+      id: 21,
+      conversation_id: 'conv-race',
+      role: 'assistant',
+      content: 'Order #1003 has been cancelled.',
+      meta_json: { sources: [], actions: [] },
+      created_at: '2026-12-31T09:00:02Z',
+    },
+  ];
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'recover-race',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-race' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([sampleOrder]);
+      if (call.url === '/api/chat/conv-race' && call.method === 'GET') {
+        historyCalls += 1;
+        if (historyCalls === 1) return jsonResponse([]);
+        return pendingRecoveryHistory.promise;
+      }
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamCalls += 1;
+        return sseResponse([sseFrame('status', { message: 'Checking your order…' })]);
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const form = document.getElementById('chat-form');
+  const input = document.getElementById('chat-input');
+  const send = document.getElementById('chat-send');
+
+  await waitFor(() => input.disabled === false);
+  input.value = 'Yes, cancel my order';
+  const firstSubmit = form.requestSubmit();
+
+  await waitFor(
+    () =>
+      historyCalls === 2 &&
+      document.getElementById('chat-status').textContent === 'Checking whether your message was saved…',
+    'delayed recovery history check in flight'
+  );
+
+  // Composer, send button, and samples must stay disabled while recovery resolves.
+  assert.equal(input.disabled, true);
+  assert.equal(send.disabled, true);
+  for (const button of document.sampleButtons) assert.equal(button.disabled, true);
+  assert.equal(form.getAttribute('aria-busy'), 'true');
+
+  // Attempt a duplicate resubmit during unresolved history check.
+  await form.requestSubmit();
+  document.sampleButtons[0].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(streamCalls, 1, 'must NOT issue a second POST while recovery is in flight');
+  assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
+
+  pendingRecoveryHistory.resolve(jsonResponse(committedHistory));
+  await firstSubmit;
+
+  await waitFor(
+    () =>
+      document.getElementById('chat-log').children.length === 2 &&
+      input.disabled === false &&
+      input.value === '',
+    'committed recovery completes'
+  );
+  assert.equal(send.disabled, true);
+  assert.equal(document.getElementById('chat-load-error').hidden, true);
+  assert.equal(streamCalls, 1);
+});
+
+test('ambiguous SSE disconnect with failed history recovery locks composer until reload succeeds', async () => {
   let historyCalls = 0;
   let streamCalls = 0;
   const page = await loadController({
@@ -607,7 +692,8 @@ test('ambiguous SSE disconnect with failed history recovery keeps draft safe and
       if (call.url === '/api/chat/conv-rec-fail' && call.method === 'GET') {
         historyCalls += 1;
         if (historyCalls === 1) return jsonResponse([]);
-        return detailResponse('History unavailable', 503);
+        if (historyCalls === 2) return detailResponse('History unavailable', 503);
+        return jsonResponse([]);
       }
       if (call.url === '/api/chat/stream' && call.method === 'POST') {
         streamCalls += 1;
@@ -617,17 +703,124 @@ test('ambiguous SSE disconnect with failed history recovery keeps draft safe and
     },
   });
   const { document, calls } = page;
+  const form = document.getElementById('chat-form');
   const input = document.getElementById('chat-input');
+  const send = document.getElementById('chat-send');
+  const reloadButton = document.getElementById('chat-retry');
 
   await waitFor(() => input.disabled === false);
   input.value = 'Refund my cold biryani';
-  await document.getElementById('chat-form').requestSubmit();
+  await form.requestSubmit();
 
   await waitFor(() => historyCalls === 2 && document.getElementById('chat-error').hidden === false);
   assert.equal(streamCalls, 1);
   assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
   assert.equal(input.value, 'Refund my cold biryani');
+  assert.equal(input.disabled, true);
+  assert.equal(send.disabled, true);
+  for (const button of document.sampleButtons) assert.equal(button.disabled, true);
+  assert.equal(document.getElementById('chat-load-error').hidden, false);
+  assert.equal(reloadButton.textContent, 'Reload conversation');
   assert.match(document.getElementById('chat-error').textContent, /Reload the conversation before sending again/);
+
+  // Attempting to submit while locked must not POST.
+  await form.requestSubmit();
+  assert.equal(streamCalls, 1);
+
+  // Reloading conversation resolves the lock and preserves the draft.
+  reloadButton.click();
+  await waitFor(
+    () =>
+      historyCalls === 3 &&
+      input.disabled === false &&
+      document.getElementById('chat-load-error').hidden === true,
+    'reload unlocks composer'
+  );
+  assert.equal(input.value, 'Refund my cold biryani');
+  assert.equal(send.disabled, false);
+  assert.equal(document.getElementById('chat-error').hidden, true);
+});
+
+test('ambiguous SSE disconnect with partial history locks composer until reload succeeds', async () => {
+  let historyCalls = 0;
+  let streamCalls = 0;
+  const partialHistory = [
+    {
+      id: 30,
+      conversation_id: 'conv-partial',
+      role: 'user',
+      content: 'Cancel order 1003',
+      meta_json: {},
+      created_at: '2026-12-31T09:00:00Z',
+    },
+  ];
+  const fullHistory = [
+    ...partialHistory,
+    {
+      id: 31,
+      conversation_id: 'conv-partial',
+      role: 'assistant',
+      content: 'Order #1003 is now cancelled.',
+      meta_json: { sources: [], actions: [] },
+      created_at: '2026-12-31T09:00:05Z',
+    },
+  ];
+  const page = await loadController({
+    script: 'app.js',
+    htmlFile: 'index.html',
+    caseId: 'recover-partial',
+    storage: new MemoryStorage({ 'quickbite.conversation_id': 'conv-partial' }),
+    responder: (call) => {
+      if (call.url === '/api/orders') return jsonResponse([sampleOrder]);
+      if (call.url === '/api/chat/conv-partial' && call.method === 'GET') {
+        historyCalls += 1;
+        if (historyCalls === 1) return jsonResponse([]);
+        if (historyCalls === 2) return jsonResponse(partialHistory);
+        return jsonResponse(fullHistory);
+      }
+      if (call.url === '/api/chat/stream' && call.method === 'POST') {
+        streamCalls += 1;
+        return sseResponse([sseFrame('status', { message: 'Checking your order…' })]);
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document, calls } = page;
+  const form = document.getElementById('chat-form');
+  const input = document.getElementById('chat-input');
+  const send = document.getElementById('chat-send');
+  const reloadButton = document.getElementById('chat-retry');
+
+  await waitFor(() => input.disabled === false);
+  input.value = 'Cancel order 1003';
+  await form.requestSubmit();
+
+  await waitFor(
+    () =>
+      historyCalls === 2 &&
+      document.getElementById('chat-status').textContent === 'Reply did not finish.',
+    'partial history lock'
+  );
+  assert.equal(streamCalls, 1);
+  assert.equal(calls.filter((call) => call.url === '/api/chat').length, 0);
+  assert.equal(input.disabled, true);
+  assert.equal(send.disabled, true);
+  assert.equal(document.getElementById('chat-load-error').hidden, false);
+  assert.equal(reloadButton.textContent, 'Reload conversation');
+  assert.equal(document.getElementById('chat-log').children.length, 1);
+
+  await form.requestSubmit();
+  assert.equal(streamCalls, 1, 'must NOT allow resubmit on partial history');
+
+  reloadButton.click();
+  await waitFor(
+    () =>
+      historyCalls === 3 &&
+      document.getElementById('chat-log').children.length === 2 &&
+      input.disabled === false,
+    'reload restores full conversation and unlocks composer'
+  );
+  assert.equal(document.getElementById('chat-load-error').hidden, true);
 });
 
 test('admin approve disables controls while pending, sends payload and refreshes both lists', async () => {

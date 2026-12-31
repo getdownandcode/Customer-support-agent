@@ -205,11 +205,17 @@ function setComposerEnabled(enabled) {
   chatForm.setAttribute('aria-busy', String(!enabled));
 }
 
+function showReloadControl(message) {
+  chatLoadErrorMessage.textContent = message;
+  chatRetry.textContent = 'Reload conversation';
+  chatLoadError.hidden = false;
+}
+
 async function loadHistory() {
   historyReady = false;
   setComposerEnabled(false);
   chatLoadError.hidden = true;
-  chatError.hidden = true;
+  hideChatError();
   setChatStatus('Loading conversation…', { active: true });
   chatEmpty.hidden = true;
   replaceChildren(document, chatLog, []);
@@ -224,6 +230,7 @@ async function loadHistory() {
   } catch (error) {
     replaceChildren(document, chatLog, []);
     chatLoadErrorMessage.textContent = errorText(error);
+    chatRetry.textContent = 'Try again';
     chatLoadError.hidden = false;
     setChatStatus('');
   } finally {
@@ -231,48 +238,52 @@ async function loadHistory() {
   }
 }
 
-async function recoverAfterAmbiguousError(error, previousCount) {
+async function recoverAfterAmbiguousError(error, previousCount, sentMessage) {
   setChatStatus('Checking whether your message was saved…', { active: true });
   let fresh;
   try {
     fresh = await api.getHistory(conversationId);
   } catch {
+    historyReady = false;
+    const message =
+      `${errorText(error)} We could not check your conversation history to confirm whether it was saved. Reload the conversation before sending again to avoid duplicate actions.`;
     setChatStatus('Could not confirm whether your message was saved.');
-    showChatError(
-      `${errorText(error)} We could not check your conversation history to confirm whether it was saved. Reload the conversation before sending again to avoid duplicate actions.`
-    );
-    chatInput.focus();
-    return;
+    showChatError(message);
+    showReloadControl(message);
+    return { shouldFocusInput: false };
   }
 
   const reconciliation = reconcileRecoveredHistory(fresh, previousCount);
   if (reconciliation.status === 'committed') {
     renderHistoryList(fresh);
-    chatInput.value = '';
-    autoGrowInput();
-    syncSendButton();
+    if (chatInput.value.trim() === sentMessage) {
+      chatInput.value = '';
+      autoGrowInput();
+    }
     hideChatError();
+    chatLoadError.hidden = true;
     setChatStatus('Reply recovered from conversation history.');
     void loadOrders({ refreshing: true });
-    return;
+    return { shouldFocusInput: false };
   }
 
   if (reconciliation.status === 'partial') {
     renderHistoryList(fresh);
+    historyReady = false;
+    const message =
+      `${errorText(error)} Your message appears in history without a finished reply. Refresh your orders and reload the conversation before sending again.`;
     setChatStatus('Reply did not finish.');
-    showChatError(
-      `${errorText(error)} Your message appears in history without a finished reply. Refresh your orders and check the conversation before sending again.`
-    );
+    showChatError(message);
+    showReloadControl(message);
     void loadOrders({ refreshing: true });
-    chatInput.focus();
-    return;
+    return { shouldFocusInput: false };
   }
 
   setChatStatus('Message not sent.');
   showChatError(
     `${errorText(error)} No new reply was saved. Your message is still in the box to try again.`
   );
-  chatInput.focus();
+  return { shouldFocusInput: true };
 }
 
 async function handleSubmit(event) {
@@ -303,28 +314,30 @@ async function handleSubmit(event) {
         meta_json: { sources: response.sources, actions: response.actions },
       });
       knownMessageCount += 2;
-      chatInput.value = '';
-      autoGrowInput();
-      syncSendButton();
+      if (chatInput.value.trim() === message) {
+        chatInput.value = '';
+        autoGrowInput();
+      }
       setChatStatus('Reply received.');
       if (response.actions.some((action) => action.result.ok)) {
         void loadOrders({ refreshing: true });
       }
-      return { ok: true };
+      return { shouldFocusInput: false };
+    } catch (error) {
+      if (error instanceof ApiError && error.ambiguous) {
+        return await recoverAfterAmbiguousError(error, previousCount, message);
+      }
+      setChatStatus('Message not sent.');
+      showChatError(errorText(error));
+      return { shouldFocusInput: true };
     } finally {
       setComposerEnabled(historyReady);
     }
   });
 
   if (!outcome.ran) return;
-  if (outcome.error) {
-    if (outcome.error instanceof ApiError && outcome.error.ambiguous) {
-      await recoverAfterAmbiguousError(outcome.error, previousCount);
-    } else {
-      setChatStatus('Message not sent.');
-      showChatError(errorText(outcome.error));
-      chatInput.focus();
-    }
+  if (outcome.value?.shouldFocusInput) {
+    chatInput.focus();
   }
 }
 
