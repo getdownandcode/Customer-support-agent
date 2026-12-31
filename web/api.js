@@ -7,6 +7,8 @@ const ORDER_STATUSES = new Set([
 ]);
 const REFUND_STATUSES = new Set(['approved', 'pending', 'rejected']);
 const TICKET_STATUSES = new Set(['open', 'closed']);
+const AUTH_ROLES = new Set(['customer', 'staff']);
+const VALID_LOGIN_URL = '/auth/login';
 
 export class ApiError extends Error {
   constructor(message, { status = 0, retryAfter = null, ambiguous = false, cause } = {}) {
@@ -189,6 +191,60 @@ export function parseTicket(value) {
 
 export function parseTicketList(value) {
   return requireArray(value).map(parseTicket);
+}
+
+function parseAuthCustomer(value) {
+  if (value === null) return null;
+  const customer = requireObject(value);
+  return {
+    id: requireInteger(customer.id),
+    name: requireString(customer.name),
+  };
+}
+
+function parseCsrfToken(value) {
+  if (value === null) return null;
+  const token = requireString(value);
+  if (!token.trim() || /[\r\n]/.test(token)) throw malformed();
+  return token;
+}
+
+export function parseAuthMe(value) {
+  const data = requireObject(value);
+  const authenticated = requireBoolean(data.authenticated);
+  const localDemo = requireBoolean(data.local_demo);
+  const role = data.role === null ? null : requireOneOf(data.role, AUTH_ROLES);
+  const customer = parseAuthCustomer(data.customer);
+  const csrfToken = parseCsrfToken(data.csrf_token);
+  const loginUrl = requireString(data.login_url);
+  if (loginUrl !== VALID_LOGIN_URL) throw malformed();
+  const authConfigured = requireBoolean(data.auth_configured);
+
+  if (!authenticated) {
+    if (localDemo || role !== null || customer !== null || csrfToken !== null) {
+      throw malformed();
+    }
+  } else {
+    if (role === null) throw malformed();
+    if (role === 'customer' && customer === null) throw malformed();
+    if (localDemo && csrfToken !== null) throw malformed();
+    if (!localDemo && csrfToken === null) throw malformed();
+  }
+
+  return {
+    authenticated,
+    local_demo: localDemo,
+    role,
+    customer,
+    csrf_token: csrfToken,
+    login_url: loginUrl,
+    auth_configured: authConfigured,
+  };
+}
+
+export function parseLogoutResponse(value) {
+  const data = requireObject(value);
+  return { ok: requireBoolean(data.ok) };
 }
 
 function parseRetryAfterHeader(headers) {
@@ -465,9 +521,26 @@ export async function consumeChatSseResponse(response, { onStatus } = {}) {
   }
 }
 
-async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
+function isUnsafeMethod(method) {
+  const upper = String(method || 'GET').toUpperCase();
+  return upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
+}
+
+function applyCsrfHeader(headers, method, csrfToken) {
+  if (isUnsafeMethod(method) && typeof csrfToken === 'string' && csrfToken.length > 0) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+}
+
+async function requestJson(
+  fetchImpl,
+  url,
+  { method = 'GET', body, cache, csrfToken = null, onUnauthorized } = {}
+) {
   const headers = { Accept: 'application/json' };
+  applyCsrfHeader(headers, method, csrfToken);
   const options = { method, headers };
+  if (cache) options.cache = cache;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
@@ -496,7 +569,9 @@ async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
   }
 
   if (!response.ok) {
-    throw parseHttpErrorBody(text, response.status, response.headers);
+    const error = parseHttpErrorBody(text, response.status, response.headers);
+    if (error.status === 401 && typeof onUnauthorized === 'function') onUnauthorized();
+    throw error;
   }
 
   try {
@@ -512,19 +587,48 @@ async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
 
 export function createApi(fetchImpl, baseUrl = '') {
   const url = (path) => `${baseUrl}${path}`;
+  let csrfToken = null;
+  const clearAuth = () => {
+    csrfToken = null;
+  };
+  const json = (path, options = {}) =>
+    requestJson(fetchImpl, url(path), {
+      ...options,
+      csrfToken,
+      onUnauthorized: clearAuth,
+    });
 
   return {
+    clearAuth,
+
+    async getMe() {
+      try {
+        const auth = parseAuthMe(await json('/api/auth/me', { cache: 'no-store' }));
+        csrfToken = auth.csrf_token;
+        return auth;
+      } catch (error) {
+        clearAuth();
+        throw error;
+      }
+    },
+
+    async logout() {
+      const result = parseLogoutResponse(await json('/api/auth/logout', { method: 'POST' }));
+      if (result.ok) clearAuth();
+      return result;
+    },
+
     async listOrders() {
-      return parseOrderList(await requestJson(fetchImpl, url('/api/orders')));
+      return parseOrderList(await json('/api/orders'));
     },
 
     async getHistory(conversationId) {
       const path = `/api/chat/${encodeURIComponent(conversationId)}`;
-      return parseMessageList(await requestJson(fetchImpl, url(path)));
+      return parseMessageList(await json(path));
     },
 
     async sendChat(conversationId, message) {
-      const data = await requestJson(fetchImpl, url('/api/chat'), {
+      const data = await json('/api/chat', {
         method: 'POST',
         body: { conversation_id: conversationId, message },
       });
@@ -532,12 +636,14 @@ export function createApi(fetchImpl, baseUrl = '') {
     },
 
     async streamChat(conversationId, message, { onStatus, signal } = {}) {
+      const headers = {
+        Accept: 'text/event-stream',
+        'Content-Type': 'application/json',
+      };
+      applyCsrfHeader(headers, 'POST', csrfToken);
       const options = {
         method: 'POST',
-        headers: {
-          Accept: 'text/event-stream',
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({ conversation_id: conversationId, message }),
       };
       if (signal) options.signal = signal;
@@ -560,14 +666,21 @@ export function createApi(fetchImpl, baseUrl = '') {
         } catch {
           text = '';
         }
-        throw parseHttpErrorBody(text, response.status, response.headers);
+        const error = parseHttpErrorBody(text, response.status, response.headers);
+        if (error.status === 401) clearAuth();
+        throw error;
       }
 
-      return consumeChatSseResponse(response, { onStatus });
+      try {
+        return await consumeChatSseResponse(response, { onStatus });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) clearAuth();
+        throw error;
+      }
     },
 
     async listPendingRefunds() {
-      const refunds = parseRefundList(await requestJson(fetchImpl, url('/api/admin/refunds')));
+      const refunds = parseRefundList(await json('/api/admin/refunds'));
       return refunds.filter((refund) => refund.status === 'pending');
     },
 
@@ -576,7 +689,7 @@ export function createApi(fetchImpl, baseUrl = '') {
         throw new Error('Decision must be approved or rejected.');
       }
       const path = `/api/admin/refunds/${encodeURIComponent(refundId)}`;
-      const data = await requestJson(fetchImpl, url(path), {
+      const data = await json(path, {
         method: 'POST',
         body: { decision },
       });
@@ -584,7 +697,7 @@ export function createApi(fetchImpl, baseUrl = '') {
     },
 
     async listOpenTickets() {
-      const tickets = parseTicketList(await requestJson(fetchImpl, url('/api/admin/tickets')));
+      const tickets = parseTicketList(await json('/api/admin/tickets'));
       return tickets.filter((ticket) => ticket.status === 'open');
     },
   };
