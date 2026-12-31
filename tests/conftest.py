@@ -8,8 +8,20 @@ from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.config import Settings, get_settings
 from app.models import Base
 from scripts.seed import seed_data
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch):
+    # A developer's .env or exported live keys must never turn a unit test live.
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture
