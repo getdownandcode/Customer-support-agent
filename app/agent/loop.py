@@ -239,9 +239,12 @@ def _normalize_tool_call_for_history(call: Any, fallback_id: str) -> dict[str, A
     else:
         args_str = ""
     return {
+        # Preserve provider fields for replay; execution validates arguments separately.
+        **call,
         "id": call_id,
         "type": "function",
         "function": {
+            **function,
             "name": name if isinstance(name, str) else "",
             "arguments": args_str,
         },

@@ -379,6 +379,40 @@ def test_openai_client_retries_bounded_and_redacts_secret():
     assert "503" in str(exc_info.value)
 
 
+def test_provider_tool_metadata_survives_the_next_http_request(monkeypatch, session: Session):
+    _install_stubs(monkeypatch)
+    metadata = {"google": {"thought_signature": "opaque-provider-signature"}}
+    call = _tool_call("list_orders", {})
+    call["extra_content"] = metadata
+    requests: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if len(requests) == 1:
+            message = _assistant(None, call)
+        else:
+            assistant = next(msg for msg in payload["messages"] if msg.get("tool_calls"))
+            assert assistant["tool_calls"][0]["extra_content"] == metadata
+            message = _assistant("Here are your orders.")
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = OpenAICompatibleClient(
+            base_url="https://llm.example/v1",
+            api_key="test-only-key",
+            model="test-model",
+            http_client=http_client,
+        )
+        response = run_agent(1, "provider-metadata", "List my orders", session=session, llm=client)
+
+    assert len(requests) == 2
+    assert "opaque-provider-signature" not in response.model_dump_json()
+    history = _conversation_messages(session, 1, "provider-metadata")
+    assert all("opaque-provider-signature" not in msg.content for msg in history)
+    assert all("opaque-provider-signature" not in json.dumps(msg.meta_json) for msg in history)
+
+
 def test_openai_client_recovers_after_transient_timeout():
     attempts = 0
 
