@@ -1,1 +1,1 @@
-"""Deterministic business services; implemented by Phase 1 task A."""
+"""Deterministic business services for orders, refunds and support tickets."""
