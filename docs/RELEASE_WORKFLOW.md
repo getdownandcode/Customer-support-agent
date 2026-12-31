@@ -11,7 +11,8 @@
    project settings. Keep the Vercel Production branch set to `main`.
 
 Each new PR commit starts a new approval run and cancels the old run, so approve
-the final revision. Never approve or bypass the environment gate automatically.
+the final revision. Retargeting a stacked PR to `main` also runs the gate and CI.
+Never approve or bypass the environment gate automatically.
 The owner chose this Actions gate because GitHub cannot approve a PR authored by
 the same account. Native approving-review count is therefore zero; the separate
 required **Owner approval** check supplies the explicit owner approval.
