@@ -264,6 +264,7 @@ def test_local_pages_and_assets_are_served(client, path, marker):
     response = client.get(path)
     assert response.status_code == 200
     assert marker in response.text
+    assert response.headers["Cache-Control"] == "no-cache"
 
 
 def test_startup_indexes_with_key_and_tolerates_embedding_outage(monkeypatch, engine, caplog):

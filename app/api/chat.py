@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.agent.loop import run_agent
 from app.api.dependencies import CustomerDep, SessionDep
+from app.api.stream import chat_stream
 from app.models import Message
 from app.schemas import ChatRequest, ChatResponse, MessageOut
 
@@ -15,6 +16,11 @@ ConversationId = Annotated[str, Path(min_length=1, max_length=64, pattern=r"^[a-
 @router.post("")
 def chat(body: ChatRequest, customer_id: CustomerDep, session: SessionDep) -> ChatResponse:
     return run_agent(customer_id, body.conversation_id, body.message, session=session)
+
+
+@router.post("/stream")
+def stream(body: ChatRequest, customer_id: CustomerDep):
+    return chat_stream(body, customer_id)
 
 
 @router.get("/{conversation_id}")
