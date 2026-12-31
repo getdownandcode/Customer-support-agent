@@ -24,6 +24,11 @@ uv run python -m evals.run --output evals/report.json
 uv run python -m evals.run --ids p1,o7,r1,a3 --output evals/smoke-report.json
 ```
 
+The CLI spaces LLM requests five seconds apart across cases to accommodate small
+API quotas. Adjust `--request-interval` (0–60 seconds) for your provider. Latency
+metrics include this pacing; the report records the interval, timeout and retries.
+Quota or provider errors remain failures. Run only one live suite at a time.
+
 ## Isolation and Reset
 
 - Real CLI runs require PostgreSQL, create `eval_<hex>` via `schema_translate_map`, and drop it in `finally` even on error. The `public` schema is never touched.
