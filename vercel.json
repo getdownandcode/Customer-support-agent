@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "main": true
+    }
+  },
+  "functions": {
+    "app/main.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{tests/**,evals/**,web/tests/**,.venv/**,.git/**,.env*,.pytest_cache/**,.ruff_cache/**,**/__pycache__/**}"
+    }
+  }
+}
