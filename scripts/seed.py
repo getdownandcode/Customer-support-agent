@@ -1,11 +1,65 @@
 import argparse
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.db import get_session_factory, init_db
-from app.models import Customer, Message, Order, OrderItem, OrderStatus, Refund, Ticket
+from app.models import Customer, Identity, Message, Order, OrderItem, OrderStatus, Refund, Ticket
+
+
+def _sync_customer_sequence(session: Session) -> None:
+    connection = session.connection()
+    if connection.dialect.name != "postgresql":
+        return
+    schema = (connection.get_execution_options().get("schema_translate_map") or {}).get(None)
+    if schema is None:
+        schema = connection.execute(text("SELECT current_schema()")).scalar_one()
+        if schema is None:
+            raise RuntimeError(
+                "Refusing to synchronize customer sequence: PostgreSQL search_path has no active "
+                "schema."
+            )
+    preparer = connection.dialect.identifier_preparer
+    table_ref = f"{preparer.quote(schema)}.{preparer.quote('customers')}"
+    # Serialize against concurrent inserts/updates/deletes before inspecting MAX(id)
+    # and sequence state so allocated IDs can never collide with new rows.
+    connection.execute(text(f"LOCK TABLE {table_ref} IN SHARE ROW EXCLUSIVE MODE"))
+    sequence = connection.execute(
+        text("SELECT pg_get_serial_sequence(:table_name, 'id')"),
+        {"table_name": table_ref},
+    ).scalar_one()
+    if sequence is None:
+        raise RuntimeError(
+            "Refusing to guess customer ID allocation: customers.id has no owned sequence."
+        )
+    seq_schema, seq_name = connection.execute(
+        text(
+            "SELECT n.nspname, c.relname "
+            "FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.oid = CAST(:sequence AS regclass)"
+        ),
+        {"sequence": sequence},
+    ).one()
+    seq_ref = f"{preparer.quote(seq_schema)}.{preparer.quote(seq_name)}"
+    last_value, is_called = connection.execute(
+        text(f"SELECT last_value, is_called FROM {seq_ref}")
+    ).one()
+    next_value = last_value if not is_called else last_value + 1
+    max_id = connection.execute(text(f"SELECT MAX(id) FROM {table_ref}")).scalar_one()
+    # Advance forward only; never rewind a sequence that is already ahead.
+    if max_id is None or max_id < 1:
+        if next_value < 1:
+            connection.execute(
+                text("SELECT setval(CAST(:sequence AS regclass), 1, false)"),
+                {"sequence": sequence},
+            )
+    elif next_value <= max_id:
+        connection.execute(
+            text("SELECT setval(CAST(:sequence AS regclass), :value, true)"),
+            {"sequence": sequence, "value": max_id},
+        )
 
 
 def seed_data(session: Session, *, now: datetime | None = None) -> None:
@@ -14,10 +68,11 @@ def seed_data(session: Session, *, now: datetime | None = None) -> None:
     if reference.tzinfo is None or reference.utcoffset() is None:
         raise ValueError("Seed time must include a timezone")
     reference = reference.astimezone(UTC)
-    for model in (Message, Ticket, Refund, OrderItem, Order, Customer):
+    for model in (Message, Ticket, Refund, OrderItem, Order, Identity, Customer):
         session.execute(delete(model))
     session.add_all([Customer(id=1, name="Aarav"), Customer(id=2, name="Meera")])
     session.flush()
+    _sync_customer_sequence(session)
 
     def order(
         order_id: int,

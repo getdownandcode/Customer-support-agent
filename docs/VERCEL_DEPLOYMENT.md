@@ -87,22 +87,26 @@ uv run --env-file .env.vercel.local python -m scripts.prepare_vercel
 uv run --env-file .env.vercel.local python -m scripts.prepare_vercel --check
 ```
 
-Preparation creates the extension/tables, seeds six orders relative to now only
-when there are no customers, and indexes the 16 policy sections. It preserves
-existing orders, refunds, tickets and chat history. Unchanged embeddings are reused.
-An existing database missing any of the six demo orders, their owner or item lines
-is rejected without reseeding. Restore the missing rows or use a separate empty
-demo database; preparation never repairs partial operational data by resetting it.
-Seed and index writes roll back together if indexing fails; newly created empty
-tables/extension may remain. `--check` verifies all demo orders and their ownership,
-compares policy content/model and validates stored vectors; it makes no model
-calls or data changes and needs no API keys or demo password. It still requires
-`VERCEL=1` and an explicit TLS database URL. It cannot certify model availability.
+Preparation applies versioned Alembic migrations (creating the extension/tables on
+an empty database or adopting/upgrading a compatible legacy schema), seeds six
+orders relative to now only when there are no customers, and indexes the 16 policy
+sections. It preserves existing customers, orders, refunds, tickets, messages and
+policy vectors. Unchanged embeddings are reused. An existing database missing any
+of the six demo orders, their owner or item lines is rejected without reseeding.
+Restore the missing rows or use a separate empty demo database; preparation never
+repairs partial operational data by resetting it. A partial or incompatible legacy
+schema is refused without stamping. Seed and index writes roll back together if
+indexing fails; newly applied migrations may remain. `--check` verifies all demo
+orders and their ownership, compares policy content/model and validates stored
+vectors; it makes no model calls or data changes and needs no API keys or demo
+password. It still requires `VERCEL=1` and an explicit TLS database URL. It cannot
+certify model availability.
 
-Builds and hosted cold starts never create tables, seed data or call embedding
-APIs. After changing policies or the embedding model, rerun preparation for each
-environment before deploying that version. This initial-schema setup is not a
-migration system for future schema changes.
+Builds and hosted cold starts never run migrations, create tables, seed data or call
+embedding APIs. After changing policies, the embedding model or the schema, rerun
+preparation for each environment before deploying that version. Owner claim and
+staff provisioning use the terminal-only commands in
+[AUTH_SETUP.md](AUTH_SETUP.md); see also [MIGRATIONS.md](MIGRATIONS.md).
 
 Seed timestamps eventually age. To refresh demo cases, first confirm that clearing
 the target database's operational history is intended, then run the existing

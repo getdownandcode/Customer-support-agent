@@ -2,15 +2,18 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine, event, text
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Connection, Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
-from app.config import get_settings
+from app.config import PROJECT_ROOT, get_settings
+
+MIGRATIONS_DIR = PROJECT_ROOT / "migrations"
 
 
-@lru_cache
-def get_engine() -> Engine:
+def create_app_engine(*, force_null_pool: bool = False) -> Engine:
     settings = get_settings()
     if settings.vercel:
         # The managed provider pools connections; warm functions retain no idle sockets.
@@ -20,7 +23,14 @@ def get_engine() -> Engine:
             poolclass=NullPool,
             connect_args={"connect_timeout": 5, "prepare_threshold": None},
         )
+    if force_null_pool:
+        return create_engine(settings.database_url, pool_pre_ping=True, poolclass=NullPool)
     return create_engine(settings.database_url, pool_pre_ping=True)
+
+
+@lru_cache
+def get_engine() -> Engine:
+    return create_app_engine()
 
 
 @lru_cache
@@ -37,14 +47,32 @@ def get_session_factory() -> sessionmaker[Session]:
     return factory
 
 
-def init_db(engine: Engine | None = None) -> None:
-    from app.models import Base
+def _migration_config() -> Config:
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    return config
 
-    target = engine if engine is not None else get_engine()
-    if target.dialect.name == "postgresql":
-        with target.begin() as connection:
-            connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-    Base.metadata.create_all(target)
+
+def upgrade_database(target: Engine | Connection | None = None) -> None:
+    """Apply versioned migrations to an engine or an injected connection.
+
+    An Engine is upgraded inside one transaction; an injected connection belongs
+    to its caller, which may scope it to an isolated schema or transaction.
+    """
+    config = _migration_config()
+    if isinstance(target, Connection):
+        config.attributes["connection"] = target
+        command.upgrade(config, "head")
+        return
+    database_engine = target if target is not None else get_engine()
+    with database_engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+
+
+def init_db(engine: Engine | None = None) -> None:
+    """Explicit setup/migration entrypoint for local and hosted preparation."""
+    upgrade_database(engine)
 
 
 @contextmanager

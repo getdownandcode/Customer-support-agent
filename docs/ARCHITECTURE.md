@@ -18,10 +18,13 @@ separate vector service is required.
 | `app/agent/tools.py` | Strict argument schemas and server-scoped dispatch |
 | `app/services/` | Order access, cancellation/refund rules, tickets and admin review |
 | `app/rag/` | Heading ingestion, hosted vectors, cached updates and cosine search |
-| `app/models.py`, `schemas.py`, `db.py` | Storage constraints, JSON contracts and transactions |
+| `app/models.py`, `schemas.py`, `db.py` | Storage constraints, JSON contracts, migrations and transactions |
+| `migrations/`, `alembic.ini` | Versioned explicit-schema migrations and legacy baseline adoption |
+| `app/services/identity.py` | Verified identity mapping and explicit staff provisioning |
 | `web/` | Chat/orders and admin controllers, text-only DOM rendering |
-| `scripts/seed.py` | Relative-time demo reset; preserves policy chunks |
-| `scripts/prepare_vercel.py` | Explicit hosted setup, empty-only seed, index and read-only check |
+| `scripts/seed.py` | Relative-time demo reset; preserves policy chunks; resyncs customer sequence |
+| `scripts/provision_identity.py` | Terminal-only identity linking and staff grant/revoke |
+| `scripts/prepare_vercel.py` | Explicit hosted setup, migrations, empty-only seed, index and read-only check |
 | `evals/` | 50-case live runner, independent mutation audit and deterministic grading |
 
 The API never chooses eligibility or amounts. The LLM never controls customer IDs,
@@ -74,10 +77,13 @@ on failure. Tool savepoints prevent recoverable errors from poisoning the outer
 transaction. Cancellation and its refund are atomic.
 
 Money is integer rupees and datetimes are UTC. Tables are `customers`, `orders`,
-`order_items`, `refunds`, `tickets`, `messages` and `doc_chunks`. Messages are scoped
-by customer and conversation. Assistant metadata stores sources, action results
-and a pending action tied to its message ID. Policy chunks store filename, heading,
-content, embedding model and a 384-dimensional vector.
+`order_items`, `refunds`, `tickets`, `messages`, `doc_chunks` and (QB-001 part 1)
+`identities` with unique issuer/subject, a customer FK and a server-controlled
+customer/staff role. Schema changes use versioned Alembic migrations; a fresh
+schema or the compatible seeded legacy schema is adopted without resetting data.
+Messages are scoped by customer and conversation. Assistant metadata stores
+sources, action results and a pending action tied to its message ID. Policy chunks
+store filename, heading, content, embedding model and a 384-dimensional vector.
 
 Business rules and exact service/JSON contracts live in [CONTRACTS.md](CONTRACTS.md).
 Tests cover the 24-hour boundary, strictly-more-than-30-minute delay, zero-fee
@@ -85,9 +91,11 @@ refusals, quantities, approval threshold, duplicates, ownership, locking and rol
 
 ## Policy retrieval
 
-At local startup, `init_db` creates missing tables and the vector extension. If an embedding
-key exists, policies are split by `##` headings and indexed. Unchanged content/model
-vectors are reused. Changed vectors are validated before atomic replacement.
+At local startup, `init_db` applies versioned migrations (creating the schema and
+vector extension on a fresh database, or adopting a compatible legacy schema). If an
+embedding key exists, policies are split by `##` headings and indexed. Unchanged
+content/model vectors are reused. Changed vectors are validated before atomic
+replacement.
 Changing the embedding model requires re-indexing; search filters by model ID.
 
 Gemini document/query embeddings request exactly 384 dimensions and are normalized
@@ -101,8 +109,8 @@ available. Existing cached vectors remain. `/health` checks the database, not ho
 model readiness; indexing can be retried with `python -m app.rag.ingest`.
 
 On Vercel, builds and cold starts skip this setup. A separate preparation command
-creates the schema, seeds only an empty database and indexes policies before
-deployment. The app uses managed PostgreSQL/pgvector through a provider pooler;
+applies versioned migrations, seeds only an empty database and indexes policies
+before deployment. The app uses managed PostgreSQL/pgvector through a provider pooler;
 SQLAlchemy retains no idle connections. Hosted requests use shorter provider
 timeouts without automatic retries, plus transaction-local statement/lock limits.
 All hosted pages/assets/API routes except `/health` pass through one shared demo

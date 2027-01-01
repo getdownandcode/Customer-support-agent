@@ -108,6 +108,25 @@ to the orchestrator instead of editing files outside their ownership.
 - UI uses plain HTML/CSS/JS with local assets. Add a runnable mock API check under
   `web/` without requiring real backend endpoints. Do not edit backend files.
 
+## Identity mapping (QB-001 part 1)
+
+- `identities` is unique on `(issuer, subject)` with a customer FK and a
+  server-controlled `role` (`customer` default or `staff`). No role is accepted
+  from browser/provider claims; current HTTP/SSE/admin behavior is unchanged until
+  part 2 enforces authentication/roles.
+- `resolve_identity(issuer, subject, *, display_name=None, session=None)` maps a
+  verified identity to its existing customer or creates a new customer with role
+  `customer`; it never defaults to customer 1 and handles duplicate insertion
+  atomically without orphan customers.
+- `provision_identity(issuer, subject, *, customer_id, staff=None, session=None)`
+  explicitly links an existing customer (including demo customer 1), refuses
+  remapping an identity bound to another customer, and grants/revokes staff only
+  when `staff` is explicitly true/false. `set_staff_access(..., staff=...)` changes
+  the role of an already-provisioned identity only. The terminal CLI is
+  `python -m scripts.provision_identity` (`link`, `grant-staff`, `revoke-staff`).
+- Schema changes are Alembic revisions with frozen explicit schemas; migrations
+  run in explicit setup/preparation, never hosted cold starts.
+
 ## Streaming chat (Phase 2)
 
 - `POST /api/chat/stream` accepts the same `ChatRequest` as `/api/chat`. The JSON
