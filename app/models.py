@@ -242,3 +242,26 @@ class RefundProposal(Base):
     result_refund_id: Mapped[int | None] = mapped_column(ForeignKey("refunds.id"))
     result_ticket_id: Mapped[int | None] = mapped_column(ForeignKey("tickets.id"))
     result_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class RequestEvent(Base):
+    __tablename__ = "request_events"
+    __table_args__ = (
+        CheckConstraint(
+            "(refund_id IS NOT NULL AND ticket_id IS NULL "
+            "AND status IN ('pending', 'approved', 'rejected') "
+            "AND kind IN ('created', 'reviewed')) "
+            "OR (ticket_id IS NOT NULL AND refund_id IS NULL "
+            "AND status IN ('open', 'closed') AND kind IN ('created', 'closed'))",
+            name="request_event_target_valid",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    refund_id: Mapped[int | None] = mapped_column(ForeignKey("refunds.id"), index=True)
+    ticket_id: Mapped[int | None] = mapped_column(ForeignKey("tickets.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16))
+    customer_message: Mapped[str] = mapped_column(Text)
+    private_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

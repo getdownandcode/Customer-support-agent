@@ -74,7 +74,13 @@ def check_schema(session: Session) -> None:
             opts={"version_table_schema": schema},
         ).get_current_heads()
     )
-    required = {"identities", "auth_sessions", "auth_login_states", "refund_proposals"}
+    required = {
+        "identities",
+        "auth_sessions",
+        "auth_login_states",
+        "refund_proposals",
+        "request_events",
+    }
     if actual != expected or not required <= set(
         inspect(connection).get_table_names(schema=schema)
     ):

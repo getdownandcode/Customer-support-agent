@@ -53,6 +53,9 @@ PKCE `S256`, and signed ID tokens works without code changes.
   `POST /api/refunds/preview`, `POST /api/refunds/confirm`) requires the session's
   `X-CSRF-Token` header (returned by `GET /api/auth/me`). Missing/invalid tokens
   return `403` before any route mutation or SSE stream begins.
+- Tracking GETs (`/api/requests` and its details) also send the bootstrapped
+  `X-CSRF-Token` as a session binding. A changed cookie in another tab returns
+  `401`, clears cached requests and requires a fresh bootstrap.
 - Current `identities.role` is queried live from PostgreSQL on every request, so
   `revoke-staff` takes effect immediately for existing sessions.
 

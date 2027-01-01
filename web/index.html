@@ -22,6 +22,7 @@
         <nav class="site-nav" aria-label="Primary">
           <span id="demo-chip" class="demo-chip" hidden>Local demo</span>
           <span id="account-name" class="account-name" hidden></span>
+          <a class="nav-link" href="#requests">Your requests</a>
           <a id="admin-link" class="nav-link" href="admin.html" hidden>Admin</a>
           <a id="sign-in-link" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
           <button id="sign-out-button" class="button button--quiet button--compact" type="button" hidden>Sign out</button>
@@ -129,6 +130,36 @@
         </div>
         <div id="orders-list" class="orders-list" aria-busy="false"></div>
       </aside>
+      <section id="requests" class="requests-workspace" aria-labelledby="requests-title">
+        <div class="requests-header">
+          <div>
+            <h2 id="requests-title" tabindex="-1">Your requests</h2>
+            <p class="muted">Track refunds and support tickets. Refunds are simulated records, not confirmed bank payments.</p>
+          </div>
+          <button id="requests-refresh" class="button button--quiet" type="button" disabled>Refresh requests</button>
+        </div>
+        <div class="request-filters">
+          <label for="requests-kind">Request type
+            <select id="requests-kind" disabled>
+              <option value="">All types</option><option value="refund">Refunds</option><option value="ticket">Support tickets</option>
+            </select>
+          </label>
+          <label for="requests-filter-status">Status
+            <select id="requests-filter-status" disabled>
+              <option value="">All statuses</option><option value="pending">Pending review</option>
+              <option value="approved">Approved</option><option value="rejected">Rejected</option>
+              <option value="open">Open</option><option value="closed">Resolved</option>
+            </select>
+          </label>
+        </div>
+        <p id="requests-status" class="status-line" role="status" aria-live="polite">Sign in to see your requests.</p>
+        <p id="requests-error" class="feedback feedback--error" role="alert" hidden></p>
+        <button id="requests-retry" class="button button--quiet" type="button" hidden>Try again</button>
+        <a id="requests-back" class="button button--quiet" href="#requests" hidden>Back to request list</a>
+        <div id="requests-list" class="requests-list" aria-busy="false"></div>
+        <div id="request-detail" aria-busy="false" hidden></div>
+        <button id="requests-more" class="button button--quiet" type="button" hidden>Load more requests</button>
+      </section>
     </main>
 
     <footer class="site-footer">

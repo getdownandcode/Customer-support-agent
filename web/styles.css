@@ -1414,3 +1414,58 @@ a.button {
   .refund-dialog { padding: 20px; max-height: calc(100dvh - 24px); border-radius: 16px; }
   .refund-dialog .button { width: 100%; min-height: 44px; }
 }
+
+/* Customer request tracking shares the support page and its account lifecycle. */
+.requests-workspace {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: var(--space-8);
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  scroll-margin-top: var(--space-4);
+}
+.requests-header, .request-card__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.request-filters { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.request-filters label { display: flex; flex-direction: column; gap: var(--space-1); font-weight: 500; }
+.request-filters select {
+  font: inherit;
+  color: var(--color-ink);
+  background: var(--color-card);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  max-width: 100%;
+}
+.requests-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: var(--space-4); }
+.request-card {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.request-card h3 { font-size: 1rem; color: var(--color-ink); }
+.request-amount { font-size: 1.125rem; font-weight: 600; color: var(--color-ink); }
+.request-card time { font-size: 0.8125rem; color: var(--color-muted); }
+.request-detail-link { min-height: 44px; display: flex; align-items: center; }
+.request-timeline { padding-left: 1.5rem; margin: 0; }
+.request-timeline li { padding: 0 0 var(--space-4) var(--space-2); }
+.request-event-status { font-weight: 600; color: var(--color-ink); }
+@media (max-width: 600px) {
+  .requests-workspace { padding: var(--space-4); }
+  .request-filters label { flex: 1 1 100%; min-width: 0; }
+}

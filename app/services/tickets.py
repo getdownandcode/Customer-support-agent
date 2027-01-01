@@ -3,7 +3,9 @@ from sqlalchemy.orm import Session
 
 from app.db import session_scope
 from app.models import Order, Ticket, TicketStatus, utc_now
+from app.schemas import Result
 from app.services.orders import OrderNotFoundError, _is_valid_id
+from app.services.request_events import record_ticket_event
 
 
 def create_ticket(
@@ -40,4 +42,26 @@ def create_ticket(
         )
         db.add(ticket)
         db.flush()
+        record_ticket_event(db, ticket, created=True)
         return ticket
+
+
+def close_ticket(ticket_id: int, *, session: Session | None = None) -> Result:
+    """Internal staff operation; not exposed to customer APIs or model tools."""
+    if not _is_valid_id(ticket_id):
+        return Result(ok=False, message="Ticket not found.")
+    with session_scope(session) as db:
+        stmt = select(Ticket.id, Ticket.status).where(Ticket.id == ticket_id)
+        if db.get_bind().dialect.name == "postgresql":
+            stmt = stmt.with_for_update()
+        current = db.execute(stmt).one_or_none()
+        if current is None:
+            return Result(ok=False, message="Ticket not found.")
+        if current.status != TicketStatus.OPEN:
+            return Result(
+                ok=False, message="Ticket is already resolved.", data={"ticket_id": ticket_id}
+            )
+        ticket = db.get(Ticket, ticket_id)
+        ticket.status = TicketStatus.CLOSED
+        record_ticket_event(db, ticket)
+        return Result(ok=True, message="Support request resolved.", data={"ticket_id": ticket.id})

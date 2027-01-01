@@ -38,3 +38,15 @@ A customer of QuickBite. No login: the app uses demo customer `id=1`.
 
 ## Out of scope
 Login, payments, multiple restaurants' dashboards, live maps, voice.
+
+## Customer request tracking (QB-003)
+
+Signed-in customers can read their own refunds and support tickets in **Your
+requests**, filter by type/status, load more results and open a reloadable detail
+link. Each card shows its order (or general support), reason, amount for refunds,
+status and creation time. Details show the recorded creation, review and closure
+events. Times are stored in UTC and displayed in the customer's local time.
+Closed tickets are labeled **Resolved**. Existing records have limited history;
+unknown earlier review/closure times are never invented. Refunds are simulated
+records and do not confirm a bank payment. Staff notes never appear in these views.
+Staff inbox/replies/close/reopen controls remain QB-004.

@@ -16,7 +16,7 @@ separate vector service is required.
 | `app/agent/llm.py` | OpenAI-compatible HTTP client with bounded timeouts/retries |
 | `app/agent/loop.py` | Tool budget, history, exact pending actions and confirmation |
 | `app/agent/tools.py` | Strict argument schemas and server-scoped dispatch |
-| `app/services/` | Order access, cancellation/refund rules, tickets and admin review |
+| `app/services/` | Order access, cancellation/refund rules, tickets, request events/tracking and admin review |
 | `app/rag/` | Heading ingestion, hosted vectors, cached updates and cosine search |
 | `app/models.py`, `schemas.py`, `db.py` | Storage constraints, JSON contracts, migrations and transactions |
 | `migrations/`, `alembic.ini` | Versioned explicit-schema migrations and legacy baseline adoption |
@@ -78,7 +78,7 @@ transaction. Cancellation and its refund are atomic.
 
 Money is integer rupees and datetimes are UTC. Tables are `customers`, `orders`,
 `order_items`, `refunds`, `tickets`, `messages`, `doc_chunks`, `identities`,
-`auth_sessions`, `auth_login_states` and `refund_proposals`. Identity mappings have
+`auth_sessions`, `auth_login_states`, `refund_proposals` and `request_events`. Identity mappings have
 unique issuer/subject, a customer FK and a server-controlled customer/staff role. Schema changes use versioned Alembic migrations; a fresh
 schema or the compatible seeded legacy schema is adopted without resetting data.
 Messages are scoped by customer and conversation. Assistant metadata stores
@@ -127,6 +127,8 @@ See [Vercel deployment](VERCEL_DEPLOYMENT.md) for exact settings and limitations
 | POST | `/api/chat/stream` | Live progress and one committed result or safe error event |
 | GET | `/api/chat/{conversation_id}` | Current customer's persisted history, oldest first |
 | GET | `/api/orders` | Current customer's orders, newest first |
+| GET | `/api/requests` | Filtered customer-owned request page with keyset cursor |
+| GET | `/api/requests/{kind}/{id}` | Owned request with public timeline and legacy-history flag |
 | GET | `/api/admin/refunds` | Pending refunds |
 | POST | `/api/admin/refunds/{id}` | Approve/reject a pending refund; stale decisions return 409 |
 | GET | `/api/admin/tickets` | Open tickets |
@@ -166,3 +168,16 @@ locks the owned order before the proposal, rechecks the rules, and commits the
 refund/ticket and single-use result together. Competing open proposals become
 stale, while retrying a consumed token returns its original result. Both routes
 require customer authentication and CSRF. Hosted cold starts never migrate.
+
+
+## Customer request history
+
+`request_events` targets exactly one refund or ticket and stores the change's
+status, public explanation, private-note field and UTC time. Services append events
+under their existing mutation locks/transactions, shared by chat and guided flows.
+No events are fabricated during migration. Tracking uses a customer-scoped union
+for deterministic keyset pages and a single joined statement for consistent detail
+status/history. Explicit public DTOs exclude private notes. The plain-JS request
+section shares the app's session lifecycle, restores detail links on reload, and
+refreshes after committed/reconciled actions. No provider or background worker is
+involved. Staff inbox mutation routes and replies remain QB-004.

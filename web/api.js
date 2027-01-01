@@ -582,10 +582,10 @@ function applyCsrfHeader(headers, method, csrfToken) {
 async function requestJson(
   fetchImpl,
   url,
-  { method = 'GET', body, cache, csrfToken = null, onUnauthorized } = {}
+  { method = 'GET', body, cache, csrfToken = null, onUnauthorized, bindSession = false } = {}
 ) {
   const headers = { Accept: 'application/json' };
-  applyCsrfHeader(headers, method, csrfToken);
+  applyCsrfHeader(headers, bindSession ? 'POST' : method, csrfToken);
   const options = { method, headers };
   if (cache) options.cache = cache;
   if (body !== undefined) {
@@ -617,7 +617,9 @@ async function requestJson(
 
   if (!response.ok) {
     const error = parseHttpErrorBody(text, response.status, response.headers);
-    if (error.status === 401 && typeof onUnauthorized === 'function') onUnauthorized();
+    if (error.status === 401 && typeof onUnauthorized === 'function') {
+      error.sessionExpired = onUnauthorized() === true;
+    }
     throw error;
   }
 
@@ -632,41 +634,97 @@ async function requestJson(
   }
 }
 
+export function parseRequestSummary(value) {
+  const row = requireObject(value);
+  const kind = requireOneOf(row.kind, new Set(['refund', 'ticket']));
+  return {
+    kind,
+    id: requireInteger(row.id, { min: 1 }),
+    order_id: row.order_id === null ? null : requireInteger(row.order_id, { min: 1 }),
+    amount: row.amount === null ? null : requireInteger(row.amount),
+    reason: requireString(row.reason),
+    status: requireOneOf(row.status, kind === 'refund' ? REFUND_STATUSES : TICKET_STATUSES),
+    created_at: requireString(row.created_at),
+  };
+}
+
+export function parseRequestPage(value) {
+  const page = requireObject(value);
+  return { items: requireArray(page.items).map(parseRequestSummary),
+    next_cursor: requireNullableString(page.next_cursor) };
+}
+
+export function parseRequestDetail(value) {
+  const row = requireObject(value);
+  return { ...parseRequestSummary(row), legacy_history: requireBoolean(row.legacy_history),
+    events: requireArray(row.events).map((value) => {
+      const event = requireObject(value);
+      return { id: requireInteger(event.id, { min: 1 }),
+        kind: requireOneOf(event.kind, new Set(['created', 'reviewed', 'closed'])),
+        status: requireOneOf(event.status, row.kind === 'refund' ? REFUND_STATUSES : TICKET_STATUSES),
+        customer_message: requireString(event.customer_message),
+        created_at: requireString(event.created_at) };
+    }) };
+}
+
 export function createApi(fetchImpl, baseUrl = '') {
   const url = (path) => `${baseUrl}${path}`;
   let csrfToken = null;
+  let authGeneration = 0;
   const clearAuth = () => {
+    authGeneration += 1;
     csrfToken = null;
   };
-  const json = (path, options = {}) =>
-    requestJson(fetchImpl, url(path), {
-      ...options,
-      csrfToken,
-      onUnauthorized: clearAuth,
+  const json = (path, options = {}) => {
+    const generation = authGeneration;
+    return requestJson(fetchImpl, url(path), {
+      ...options, csrfToken,
+      onUnauthorized: () => {
+        if (generation !== authGeneration) return false;
+        clearAuth();
+        return true;
+      },
     });
+  };
 
   return {
     clearAuth,
 
     async getMe() {
+      const generation = ++authGeneration;
       try {
         const auth = parseAuthMe(await json('/api/auth/me', { cache: 'no-store' }));
-        csrfToken = auth.csrf_token;
+        if (generation === authGeneration) csrfToken = auth.csrf_token;
         return auth;
       } catch (error) {
-        clearAuth();
+        if (generation === authGeneration) clearAuth();
         throw error;
       }
     },
 
     async logout() {
+      const generation = authGeneration;
       const result = parseLogoutResponse(await json('/api/auth/logout', { method: 'POST' }));
-      if (result.ok) clearAuth();
+      if (result.ok && generation === authGeneration) clearAuth();
       return result;
     },
 
     async listOrders() {
       return parseOrderList(await json('/api/orders'));
+    },
+
+    async listRequests({ cursor = null, kind = null, status = null } = {}) {
+      const query = new URLSearchParams();
+      if (cursor) query.set('cursor', cursor);
+      if (kind) query.set('kind', kind);
+      if (status) query.set('status', status);
+      const suffix = query.size ? `?${query}` : '';
+      return parseRequestPage(await json(`/api/requests${suffix}`, { cache: 'no-store', bindSession: true }));
+    },
+
+    async getRequest(kind, id) {
+      if (!['refund', 'ticket'].includes(kind) || !Number.isSafeInteger(id) || id < 1) throw malformed();
+      return parseRequestDetail(await json(`/api/requests/${kind}/${id}`, { cache: 'no-store', bindSession: true }));
     },
 
     async previewRefund({ order_id, reason, item_ids }) {
@@ -702,6 +760,7 @@ export function createApi(fetchImpl, baseUrl = '') {
     },
 
     async streamChat(conversationId, message, { onStatus, signal } = {}) {
+      const generation = authGeneration;
       const headers = {
         Accept: 'text/event-stream',
         'Content-Type': 'application/json',
@@ -733,14 +792,14 @@ export function createApi(fetchImpl, baseUrl = '') {
           text = '';
         }
         const error = parseHttpErrorBody(text, response.status, response.headers);
-        if (error.status === 401) clearAuth();
+        if (error.status === 401 && generation === authGeneration) clearAuth();
         throw error;
       }
 
       try {
         return await consumeChatSseResponse(response, { onStatus });
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) clearAuth();
+        if (error instanceof ApiError && error.status === 401 && generation === authGeneration) clearAuth();
         throw error;
       }
     },

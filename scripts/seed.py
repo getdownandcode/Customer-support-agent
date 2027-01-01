@@ -14,6 +14,7 @@ from app.models import (
     OrderStatus,
     Refund,
     RefundProposal,
+    RequestEvent,
     Ticket,
 )
 
@@ -78,7 +79,17 @@ def seed_data(session: Session, *, now: datetime | None = None) -> None:
     if reference.tzinfo is None or reference.utcoffset() is None:
         raise ValueError("Seed time must include a timezone")
     reference = reference.astimezone(UTC)
-    for model in (Message, RefundProposal, Ticket, Refund, OrderItem, Order, Identity, Customer):
+    for model in (
+        Message,
+        RefundProposal,
+        RequestEvent,
+        Ticket,
+        Refund,
+        OrderItem,
+        Order,
+        Identity,
+        Customer,
+    ):
         session.execute(delete(model))
     session.add_all([Customer(id=1, name="Aarav"), Customer(id=2, name="Meera")])
     session.flush()

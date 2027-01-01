@@ -9,6 +9,7 @@ from app.db import session_scope
 from app.models import Order, OrderItem, OrderStatus, Refund, RefundStatus, utc_now
 from app.schemas import RefundReason, Result
 from app.services.orders import _get_owned_order, _is_valid_id
+from app.services.request_events import record_refund_event
 from app.services.tickets import create_ticket
 
 REPORT_WINDOW = timedelta(hours=24)
@@ -311,6 +312,7 @@ def _execute_refund(
     with db.begin_nested():
         db.add(refund)
         db.flush()
+        record_refund_event(db, refund, created=True)
     message = (
         f"Refund of Rs {refund.amount} for order {order.id} has been approved."
         if refund.status == RefundStatus.APPROVED
@@ -408,6 +410,7 @@ def review_refund(refund_id: int, decision: str, *, session: Session | None = No
 
         refund.status = RefundStatus(decision)
         db.flush()
+        record_refund_event(db, refund)
         return Result(
             ok=True,
             message=(

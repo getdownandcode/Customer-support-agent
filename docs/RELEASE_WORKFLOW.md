@@ -22,13 +22,17 @@ one combined PR against main. Retain component PRs as review history and close t
 as superseded once the combined PR exists. Squash-merge the reviewed combined PR
 when its CI passes. Independent small features should still use focused PRs.
 
-The Vercel project was Git-disconnected when this configuration was prepared.
-Keep it disconnected until the complete auth backend, sign-in UI, guided refunds
-and release-readiness changes land. Intermediate stack revisions must not deploy
-to Production. After the final merge, record the main SHA, configure OIDC, apply
-all migrations and pass the hosted preparation check before connecting Git.
+Vercel project `quickbite-support` is connected to Git with Production branch
+`main`. Keep its existing Preview and Production Neon resources separate. Before
+merging, execute the reviewed guarded migration through the Vercel Query editor:
+Preview first with disposable-data validation, then Production with read-only
+postflight checks. Both database revisions must be confirmed before the merge.
+See [the existing-project deployment runbook](VERCEL_DEPLOYMENT.md). Do not
+provision/reconnect databases, rotate credentials, seed/reset data, export secrets
+or run migrations at build/startup. If SQL access is unavailable, hand Dot the exact
+reviewed migration and checks, not a request for secrets.
 
-Direct CLI/API deployments are separate from Git automation and must not deploy
-unreviewed work. Repository owners can change protection/project settings; this
-workflow does not remove their administrative authority. Live hosted smoke tests
-and the deployed SHA must be recorded after release.
+After merge, verify the exact merged SHA is deployed to Production and record
+schema, health and authorization evidence separately from build success. Direct
+CLI/API deployments must use the same reviewed merged revision. Live authorized
+checks that could not be run must be reported explicitly.

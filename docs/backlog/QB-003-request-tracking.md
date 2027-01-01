@@ -1,6 +1,6 @@
 # QB-003: Refund and ticket tracking
 
-Status: Planned · Priority: P1 · Dependencies: QB-001
+Status: Implemented in PR #24; awaiting owner inspection · Priority: P1 · Dependencies: QB-001
 
 **Goal:** A customer can see what happened to each support request after chat ends.
 
@@ -28,3 +28,7 @@ Status: Planned · Priority: P1 · Dependencies: QB-001
 
 **Likely scope:** models/migrations, services, customer APIs, web, tests.
 **Validation:** event atomicity/ownership/pagination tests, migration test and UI mocks.
+
+
+Delivery and validation: [QB-003-PROGRESS.md](QB-003-PROGRESS.md).
+The owner requested one PR for the full ticket, overriding the proposed split.
