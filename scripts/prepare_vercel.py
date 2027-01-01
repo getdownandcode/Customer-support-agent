@@ -1,0 +1,131 @@
+"""Prepare the hosted demo explicitly; never run this during a build/cold start."""
+
+import argparse
+import sys
+from collections.abc import Sequence
+
+from sqlalchemy import Engine, select, text
+from sqlalchemy.orm import Session
+
+from app.config import Settings, get_settings
+from app.db import get_engine, init_db
+from app.models import Customer, DocChunk, Order
+from app.rag.ingest import (
+    Embedder,
+    EmbeddingValidationError,
+    ingest_policies,
+    load_policy_sections,
+    normalize_vector,
+)
+from scripts.seed import seed_data
+
+
+class PreparationError(ValueError):
+    """An actionable, safe diagnostic without connection strings or input values."""
+
+
+def validate_settings(settings: Settings, *, check_only: bool = False) -> None:
+    if not settings.vercel:
+        raise ValueError("Set VERCEL=1 for hosted preparation.")
+    settings.hosted_database_url()
+    if check_only:
+        return
+    if len(settings.demo_access_password.get_secret_value()) < 16:
+        raise ValueError("Set DEMO_ACCESS_PASSWORD to a random value of at least 16 characters.")
+    for name in ("llm_api_key", "embedding_api_key"):
+        if not getattr(settings, name).get_secret_value().strip():
+            raise ValueError(f"Set {name.upper()}.")
+
+
+def check_demo_rows(session: Session) -> None:
+    required = {1001: 1, 1002: 1, 1003: 1, 1004: 1, 1005: 1, 2001: 2}
+    orders = list(session.scalars(select(Order).where(Order.id.in_(required))))
+    if (
+        session.get(Customer, get_settings().demo_customer_id) is None
+        or len(orders) != len(required)
+        or any(order.customer_id != required[order.id] or not order.items for order in orders)
+    ):
+        raise PreparationError(
+            "Demo customer/orders are incomplete. Preparation preserves existing data; "
+            "it will not overwrite a partial database. Restore the missing demo rows or "
+            "use a separate empty demo database. Reset only if existing operational data "
+            "can be discarded."
+        )
+
+
+def check_database(session: Session) -> int:
+    """Read-only check of demo rows and current, usable policy embeddings."""
+    settings = get_settings()
+    check_demo_rows(session)
+    expected = {
+        (section.source, section.section, section.content, settings.embedding_model)
+        for section in load_policy_sections(settings.policies_dir)
+    }
+    rows = list(session.scalars(select(DocChunk)))
+    actual = {(row.source, row.section, row.content, row.embedding_model) for row in rows}
+    if not expected or actual != expected:
+        raise PreparationError("Policy index is missing or stale; run preparation again.")
+    try:
+        for row in rows:
+            normalize_vector(row.embedding)
+    except (EmbeddingValidationError, TypeError):
+        raise PreparationError("Policy vectors are invalid; run preparation again.") from None
+    return len(rows)
+
+
+def prepare_database(engine: Engine, *, embedder: Embedder | None = None) -> int:
+    """Seed only an empty database; preserve all existing operational data."""
+    init_db(engine)
+    with Session(engine) as session, session.begin():
+        if engine.dialect.name == "postgresql":
+            session.execute(text("SELECT pg_advisory_xact_lock(71524701)"))
+        if session.scalar(select(Customer.id).limit(1)) is None:
+            seed_data(session)
+        check_demo_rows(session)
+        ingest_policies(session=session, embedder=embedder)
+        return check_database(session)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check", action="store_true", help="Read-only readiness check; no API calls"
+    )
+    args = parser.parse_args(argv)
+    try:
+        settings = get_settings()
+        validate_settings(settings, check_only=args.check)
+    except ValueError:
+        # Pydantic errors can contain input values. Never echo configuration/secrets.
+        needed = "VERCEL=1 and an explicit PostgreSQL DATABASE_URL with sslmode=require or stricter"
+        if not args.check:
+            needed += ", LLM_API_KEY, EMBEDDING_API_KEY and a 16+ character DEMO_ACCESS_PASSWORD"
+        print(
+            f"Hosted settings are incomplete. Set {needed}. See docs/VERCEL_DEPLOYMENT.md.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        engine = get_engine()
+        if args.check:
+            with Session(engine) as session:
+                count = check_database(session)
+        else:
+            count = prepare_database(engine)
+    except PreparationError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    except Exception as error:
+        # Database exceptions may include DSNs/SQL parameters; print the class only.
+        print(
+            f"Hosted preparation/check failed ({type(error).__name__}). "
+            "Check database access, pgvector, API credentials and the policy index.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"Hosted database ready: demo customer/orders and {count} current policy sections.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

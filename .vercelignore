@@ -1,0 +1,15 @@
+.git/
+.vercel/
+.venv/
+.env*
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+tests/
+evals/
+web/tests/
+Dockerfile
+compose.yaml
+.DS_Store
+*.log

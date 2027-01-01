@@ -8,7 +8,7 @@ from app.models import Refund, RefundStatus, Ticket, TicketStatus
 from app.schemas import RefundDecision, RefundOut, Result, TicketOut
 from app.services.refunds import review_refund
 
-# Intentionally unauthenticated: this app binds to localhost for a local demo.
+# Local demo has no login; Vercel's whole-app password guard also covers these routes.
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 

@@ -153,6 +153,8 @@ class GeminiEmbedder:
         self.api_key = resolved.embedding_api_key.get_secret_value()
         self.model = resolved.embedding_model
         self._client = client
+        self._timeout = httpx.Timeout(10.0, connect=5.0) if resolved.vercel else DEFAULT_TIMEOUT
+        self._max_attempts = 1 if resolved.vercel else MAX_ATTEMPTS
 
     def _model_name(self) -> str:
         return self.model.removeprefix("models/")
@@ -179,17 +181,17 @@ class GeminiEmbedder:
         client = self._client
         owned = client is None
         if client is None:
-            client = httpx.Client(timeout=DEFAULT_TIMEOUT)
+            client = httpx.Client(timeout=self._timeout)
         try:
             last_status: int | None = None
-            for attempt in range(MAX_ATTEMPTS):
+            for attempt in range(self._max_attempts):
                 retry = False
                 try:
                     response = client.post(
                         url,
                         headers=headers,
                         json=payload,
-                        timeout=DEFAULT_TIMEOUT,
+                        timeout=self._timeout,
                     )
                 except httpx.HTTPError:
                     retry = True
@@ -207,7 +209,7 @@ class GeminiEmbedder:
                         raise EmbeddingError(
                             f"Embedding API request failed with status {response.status_code}"
                         )
-                if attempt + 1 < MAX_ATTEMPTS:
+                if attempt + 1 < self._max_attempts:
                     time.sleep(0.5 * (2**attempt))
             if last_status is None:
                 raise EmbeddingError("Embedding API request failed")
