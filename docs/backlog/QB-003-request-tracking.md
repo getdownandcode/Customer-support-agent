@@ -1,6 +1,6 @@
 # QB-003: Refund and ticket tracking
 
-Status: Implemented; PR awaiting owner inspection · Priority: P1 · Dependencies: QB-001
+Status: Implemented in PR #24; awaiting owner inspection · Priority: P1 · Dependencies: QB-001
 
 **Goal:** A customer can see what happened to each support request after chat ends.
 

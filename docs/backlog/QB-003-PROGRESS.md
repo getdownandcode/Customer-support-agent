@@ -1,6 +1,7 @@
 # QB-003 delivery and validation
 
-QB-003 is delivered in one focused PR, overriding the backlog's proposed two-PR
+QB-003 is delivered in [PR #24](https://github.com/getdownandcode/Customer-support-agent/pull/24),
+overriding the backlog's proposed two-PR
 split. The PR is for owner inspection; merge to main and Vercel Production release
 are on hold pending the owner's go-ahead. The branch starts from the reviewed
 QB-001/QB-002 release in PR #23; no feature branch is deployed to Production.
@@ -29,11 +30,11 @@ creation time without invented review/closure events.
 
 ## Validation on 2027-01-01
 
-- PostgreSQL: **505 passed**, including a representative 0004 upgrade/downgrade,
+- PostgreSQL: **507 passed**, including a representative 0004 upgrade/downgrade,
   preservation, privacy, ownership, equal-timestamp pagination, rollback,
   confirmation replay and concurrent-review event checks.
-- SQLite: **467 passed, 38 PostgreSQL-only skips**.
-- Web: **93 passed**, including real controller history links and mocked tracking
+- SQLite: **469 passed, 38 PostgreSQL-only skips**.
+- Web: **95 passed**, including real controller history links and mocked tracking
   pagination, timeline, literal XSS, retry, focus, expiry and stale-response checks.
 - Ruff lint/format, whitespace and Compose configuration passed.
 - `docker compose up --build -d --wait` succeeded with the existing 256 MiB app
@@ -50,7 +51,8 @@ Separate Standards and Spec review passes checked the full implementation agains
 main and the ticket. Findings corrected before handoff: extreme timestamp cursors
 now return 422, filtering from a detail updates the URL before returning to the
 list, and delayed initial loading cannot replace a newer route or account lifecycle.
-Regression tests cover each case. Final review/check results are recorded on the PR.
+Regression tests cover each case. Both final rechecks found no remaining actionable findings. Review and CI results
+are recorded on the PR.
 
 ## Release
 
