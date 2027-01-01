@@ -47,8 +47,9 @@ test('tracking API uses read-only no-store calls, preserves filters, and strips 
 });
 
 test('cards, timeline and legacy requests render safely and map closed to resolved', async () => {
+  let returnedHash = null;
   const page = setup({ async getRequest(kind) { return kind === 'ticket' ?
-    { ...ticket, legacy_history: true, events: [] } : refundDetail; } });
+    { ...ticket, legacy_history: true, events: [] } : refundDetail; } }, { onNavigate(hash) { returnedHash = hash; } });
   await page.ui.start();
   assert.match(page.el('requests-list').textContent, /Rs 450/);
   assert.match(page.el('requests-list').textContent, /Resolved/);
@@ -57,12 +58,15 @@ test('cards, timeline and legacy requests render safely and map closed to resolv
   await page.ui.navigate('#requests/refund/4');
   const detail = page.el('request-detail');
   assert.match(detail.textContent, /Approved.*Rs 450.*Wrong item.*Request history.*Pending.*Recorded <script>.*Approved/s);
+  assert.equal(detail.querySelectorAll('.request-detail-grid').length, 1);
+  assert.equal(detail.querySelectorAll('.request-history').length, 1);
   assert.equal(detail.querySelectorAll('script').length, 0);
   assert.equal(detail.querySelectorAll('h3')[0].focusCount, 1);
   assert.equal(detail.querySelectorAll('time')[1].getAttribute('datetime'), refund.created_at);
   await page.ui.navigate('#requests/ticket/5');
   assert.match(detail.textContent, /Resolved.*Limited history.*No recorded events/s);
   await page.el('requests-back').click();
+  assert.equal(returnedHash, '#requests');
   assert.equal(detail.hidden, true);
   assert.equal(page.el('requests-title').focusCount, 1);
   assert.equal(page.el('requests-list').hidden, false);
