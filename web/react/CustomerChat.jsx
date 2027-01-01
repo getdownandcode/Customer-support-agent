@@ -37,8 +37,8 @@ const Message = memo(function Message({ message }) {
       {!!v.actions.length && <section className="message__actions" aria-label="Actions taken for this reply">
         <h4 className="message__subheading">Actions</h4><ul className="action-list">
         {v.actions.map((a, i) => <li key={i} className={`action-item action-item--${a.tone}`}>
-          <div className="action-item__header"><span className="action-item__title">{a.title}</span><span className="status-badge">{a.outcome}</span></div>
-          {a.message && <p className="action-item__message">{a.message}</p>}
+          <div className="action-item__header"><span className="action-item__title">{a.title}</span>{' '}<span className="status-badge">{a.outcome}</span></div>
+          {a.message && a.message.trim() !== v.content.trim() && <p className="action-item__message">{a.message}</p>}
           {!!a.facts.length && <p className="action-item__facts">{a.facts.join(' · ')}</p>}
           {a.requests.map(r => <a key={r.kind + r.id} href={requestHref(r.kind, r.id)}>Track {r.kind} #{r.id}</a>)}
         </li>)}</ul>

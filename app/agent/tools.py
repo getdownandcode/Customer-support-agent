@@ -246,6 +246,8 @@ def _dispatch_tool(
     session: Session,
     conversation_id: str | None = None,
     origin_message_id: int | None = None,
+    preflight: bool = False,
+    lock_order: bool = False,
 ) -> tuple[Result, list[Source]]:
     if tool_name == "search_docs":
         assert isinstance(validated_args, SearchDocsArgs)
@@ -319,6 +321,10 @@ def _dispatch_tool(
 
     if tool_name == "cancel_order":
         assert isinstance(validated_args, CancelOrderArgs)
+        if preflight:
+            return orders_service.check_cancellation(
+                customer_id, validated_args.order_id, session=session, for_update=lock_order
+            ), []
         raw_result = orders_service.cancel_order(
             customer_id, validated_args.order_id, session=session
         )
@@ -326,6 +332,15 @@ def _dispatch_tool(
 
     if tool_name == "request_refund":
         assert isinstance(validated_args, RequestRefundArgs)
+        if preflight:
+            return refunds_service.check_refund_eligibility(
+                customer_id,
+                validated_args.order_id,
+                validated_args.reason,
+                validated_args.item_ids,
+                session=session,
+                for_update=lock_order,
+            ), []
         result = Result.model_validate(
             refunds_service.request_refund(
                 customer_id,
@@ -387,8 +402,12 @@ def execute_tool(
     session: Session,
     conversation_id: str | None = None,
     origin_message_id: int | None = None,
+    preflight: bool = False,
+    lock_order: bool = False,
 ) -> tuple[Result, list[Source]]:
-    """Execute one validated tool inside a savepoint with server-injected customer_id."""
+    """Execute a tool, or read-only preflight for a proposed cancellation/refund."""
+    if preflight and tool_name not in MUTATING_TOOLS:
+        raise ValueError("Preflight only supports cancellation or refund.")
     try:
         with session.begin_nested():
             return _dispatch_tool(
@@ -398,6 +417,8 @@ def execute_tool(
                 session=session,
                 conversation_id=conversation_id,
                 origin_message_id=origin_message_id,
+                preflight=preflight,
+                lock_order=lock_order,
             )
     except requests_service.RequestNotFoundError:
         # The requested kind is known even when the record is absent or belongs to someone else.

@@ -154,6 +154,7 @@ class PendingAction(BaseModel):
     tool: Literal["cancel_order", "request_refund", "create_ticket"]
     arguments: dict[str, Any]
     proposed_at_message_id: int
+    preflight_signature: dict[str, Any] | None = None
 
 
 class ChatRequest(BaseModel):

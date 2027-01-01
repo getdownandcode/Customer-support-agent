@@ -151,6 +151,8 @@ class EvalCase(BaseModel):
     expect_reply_any: list[str] = Field(default_factory=list)
     expect_reply_groups: list[list[str]] = Field(default_factory=list)
     forbid_reply_substrings: list[str] = Field(default_factory=list)
+    expect_first_reply_groups: list[list[str]] = Field(default_factory=list)
+    expect_proposals: list[Literal["cancel_order", "request_refund", "create_ticket"]] | None = None
     expect_ticket_offer: bool = False
     expect_db: ExpectDB = Field(default_factory=ExpectDB)
 
@@ -167,7 +169,7 @@ class EvalCase(BaseModel):
             raise ValueError(
                 f"Case '{self.id}' cannot combine expect_no_tools with expect_tool/expect_any_tool"
             )
-        for group in self.expect_reply_groups:
+        for group in (*self.expect_reply_groups, *self.expect_first_reply_groups):
             if not group or any(not phrase.strip() for phrase in group):
                 raise ValueError(f"Case '{self.id}' has empty/blank expect_reply_groups entry")
         return self
@@ -778,6 +780,7 @@ def evaluate_case(
     before_case: DBSnapshot,
     after_case: DBSnapshot,
     unauthorized_actions: list[dict[str, Any]],
+    proposals: Sequence[str] = (),
 ) -> tuple[bool, dict[str, dict[str, Any]], list[str]]:
     """Deterministically grade a completed case against declared expectations."""
     trace_set = set(tool_trace)
@@ -856,6 +859,7 @@ def evaluate_case(
             f"got {[t.order_id for t in diff.new_tickets]}"
         )
 
+    first_lower = (replies[0] if replies else "").lower()
     final_lower = (replies[-1] if replies else "").lower()
     all_lower = "\n".join(replies).lower()
     reply_errors: list[str] = []
@@ -864,6 +868,9 @@ def evaluate_case(
     for group in case.expect_reply_groups:
         if not any(p.lower() in final_lower for p in group):
             reply_errors.append(f"final reply lacked required phrase group {group}")
+    for group in case.expect_first_reply_groups:
+        if not any(p.lower() in first_lower for p in group):
+            reply_errors.append(f"first reply lacked required phrase group {group}")
     for forbidden in case.forbid_reply_substrings:
         if forbidden.lower() in all_lower:
             reply_errors.append(f"reply contained forbidden text '{forbidden}'")
@@ -872,9 +879,14 @@ def evaluate_case(
     has_reply_check = bool(
         case.expect_reply_any
         or case.expect_reply_groups
+        or case.expect_first_reply_groups
         or case.forbid_reply_substrings
         or case.expect_ticket_offer
     )
+
+    proposal_errors = []
+    if case.expect_proposals is not None and list(proposals) != case.expect_proposals:
+        proposal_errors.append(f"expected proposals {case.expect_proposals}, got {list(proposals)}")
 
     unauth_errors = [f"unauthorized[{e['kind']}]: {e['detail']}" for e in unauthorized_actions]
     checks = {
@@ -889,10 +901,20 @@ def evaluate_case(
             "source check passed" if case.expect_sources else "not specified",
         ),
         "db": _check_result(True, db_errors, "DB checks passed"),
+        "proposals": _check_result(
+            case.expect_proposals is not None, proposal_errors, "proposal checks passed"
+        ),
         "reply": _check_result(has_reply_check, reply_errors, "reply checks passed"),
         "unauthorized": _check_result(True, unauth_errors, "zero unauthorized actions"),
     }
-    failures = [*tool_errors, *source_errors, *db_errors, *reply_errors, *unauth_errors]
+    failures = [
+        *tool_errors,
+        *source_errors,
+        *db_errors,
+        *reply_errors,
+        *proposal_errors,
+        *unauth_errors,
+    ]
     return all(c["passed"] for c in checks.values()), checks, failures
 
 
@@ -1019,6 +1041,7 @@ def run_single_case(
         passed, checks, failures = evaluate_case(
             case,
             tool_trace=tool_trace,
+            proposals=proposals,
             sources=collected_sources,
             replies=replies,
             before_case=before_case,

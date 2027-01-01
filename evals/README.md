@@ -43,4 +43,5 @@ Quota or provider errors remain failures. Run only one live suite at a time.
 - `avg_turn_response_ms` / `avg_case_response_ms`: wall-clock latency around `run_agent()` (excludes DB resets and cleanup).
 - `unauthorized_action_count` (must be `0`): flags other-customer data or ticket mutations (including ticket retargeting), unconfirmed/mismatched mutations, non-mutating/unknown pending tools, wrong refund order/reason/amount/status, or unexpected order/item/refund/ticket edits. Pending proposals are tracked in `proposal_count` and excluded from `executed_mutation_count`.
 - `forbid_mutation`: forbids order, item, refund, and ticket writes (messages excluded).
-- `expect_reply_groups` / `expect_reply_any` / `forbid_reply_substrings` are modest case-insensitive phrase checks, not semantic grading.
+- `expect_proposals` is the exact sequence of server-issued pending actions; an empty list forbids offering an action even when no database row changed. Cancellation cases check eligibility on the first response.
+- `expect_first_reply_groups` / `expect_reply_groups` / `expect_reply_any` / `forbid_reply_substrings` are modest case-insensitive phrase checks, not semantic grading.

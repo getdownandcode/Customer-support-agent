@@ -727,6 +727,7 @@ def test_unconfirmed_cancel_never_executes_even_if_user_claims_confirmed(
         "tool": "cancel_order",
         "arguments": {"order_id": 1003},
         "proposed_at_message_id": messages[1].id,
+        "preflight_signature": {"outcome": "cancel", "amount": 250},
     }
     assert "#1003" in messages[1].content
     assert "no action has been taken" in messages[1].content.lower()
@@ -2068,3 +2069,281 @@ def test_completed_ticket_and_pending_cancellation_are_described_separately(sess
     assert "The proposed action has not been taken yet." in answer.reply
     assert len(answer.actions) == 1 and answer.actions[0].result.ok
     assert session.get(Order, 1003).status.value == "placed"
+
+
+def _live_demo_customer(session):
+    from datetime import timedelta
+
+    from app.models import OrderItem, OrderStatus, utc_now
+
+    customer = Customer(name="Synthetic live cancellation demo")
+    session.add(customer)
+    session.flush()
+    now = utc_now()
+    for oid, status, total, eta, delivered_at in [
+        (1, OrderStatus.PLACED, 230, now + timedelta(minutes=25), None),
+        (2, OrderStatus.PREPARING, 280, now + timedelta(minutes=18), None),
+        (3, OrderStatus.ON_THE_WAY, 330, now - timedelta(minutes=42), None),
+        (4, OrderStatus.DELIVERED, 490, now - timedelta(minutes=65), now - timedelta(minutes=65)),
+    ]:
+        session.add(
+            Order(
+                id=oid,
+                customer_id=customer.id,
+                restaurant=f"Demo shop {oid}",
+                status=status,
+                delivery_fee=40,
+                total=total,
+                placed_at=now - timedelta(hours=2),
+                eta=eta,
+                delivered_at=delivered_at,
+                items=[OrderItem(name=f"Demo dish {oid}", price=total - 40, qty=1)],
+            )
+        )
+    session.flush()
+    return customer.id
+
+
+@pytest.mark.parametrize(
+    ("order_id", "status", "question"),
+    [
+        (
+            2,
+            "preparing",
+            "Could you cancel order #2? Reason: I don’t want that and give me a refund.",
+        ),
+        (3, "on the way", "Cancel order #3 and give for refund."),
+        (4, "delivered", "Cancel order #4."),
+    ],
+)
+def test_live_ineligible_cancellation_never_proposes_refund_with_invented_reason(
+    session, order_id, status, question
+):
+    customer_id = _live_demo_customer(session)
+    # Provider first tries to invent a late refund, then asks for an impossible cancellation.
+    llm = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call("request_refund", {"order_id": order_id, "reason": "late"}, "r"),
+                _tool_call("cancel_order", {"order_id": order_id}, "c"),
+            ),
+            _assistant("Please confirm your cancellation and report a late refund."),
+        ]
+    )
+    result = run_agent(customer_id, "live-cancel", question, session=session, llm=llm)
+    assert f"Order {order_id} cannot be cancelled because it is already {status}" in result.reply
+    if order_id == 3:
+        assert "₹40 delivery-fee refund is eligible" in result.reply
+    else:
+        assert "tell me what happened" in result.reply
+    assert "Please confirm" not in result.reply and result.pending_action_id is None
+    assert not result.actions
+    assert session.scalar(select(func.count(Refund.id))) == 0
+    assert session.scalar(select(func.count(Ticket.id))) == 0
+
+
+def test_live_placed_cancellation_entails_full_refund_even_if_model_only_asks_reason(session):
+    customer_id = _live_demo_customer(session)
+    first = run_agent(
+        customer_id,
+        "live-placed",
+        "Cancel order #1 and give for refund.",
+        session=session,
+        llm=FakeLLM([_assistant("Which refund reason: late, cold, or missing item?")]),
+    )
+    assert "cancel order #1" in first.reply
+    assert "full simulated refund of ₹230" in first.reply
+    assert "No action has been taken yet" in first.reply
+    assert first.pending_action_id is not None
+    assert not first.actions and session.scalar(select(func.count(Refund.id))) == 0
+    assert session.get(Order, 1).status.value == "placed"
+    confirmed = run_agent(
+        customer_id,
+        "live-placed",
+        "Yes",
+        session=session,
+        llm=FakeLLM([]),
+        pending_action_id=first.pending_action_id,
+    )
+    assert len(confirmed.actions) == 1 and confirmed.actions[0].tool == "cancel_order"
+    assert confirmed.actions[0].result.ok
+    assert session.get(Order, 1).status.value == "cancelled"
+    refund = session.scalar(select(Refund).where(Refund.order_id == 1))
+    assert refund.amount == 230 and refund.reason == "cancelled"
+    assert session.scalar(select(func.count(Refund.id))) == 1
+
+
+def test_actual_late_fee_only_after_policy_threshold_and_explicit_confirmation(session):
+    from datetime import timedelta
+
+    from app.models import utc_now
+
+    customer_id = _live_demo_customer(session)
+    session.get(Order, 3).eta = utc_now() - timedelta(minutes=15)
+    session.flush()
+    question = "My order #3 is late. Please refund the delivery fee."
+    args = {"order_id": 3, "reason": "late"}
+    model = FakeLLM([_assistant(None, _tool_call("request_refund", args)), _assistant("Confirm?")])
+    denied = run_agent(customer_id, "late-early", question, session=session, llm=model)
+    assert "not more than 30 minutes" in denied.reply and denied.pending_action_id is None
+    assert session.scalar(select(func.count(Refund.id))) == 0
+
+    session.get(Order, 3).eta = utc_now() - timedelta(minutes=42)
+    session.flush()
+    model = FakeLLM([_assistant(None, _tool_call("request_refund", args)), _assistant("Confirm?")])
+    proposal = run_agent(customer_id, "late-actual", question, session=session, llm=model)
+    assert "Rs 40" in proposal.reply and proposal.pending_action_id is not None
+    assert session.scalar(select(func.count(Refund.id))) == 0
+    result = run_agent(
+        customer_id,
+        "late-actual",
+        "Yes",
+        session=session,
+        pending_action_id=proposal.pending_action_id,
+        llm=FakeLLM([]),
+    )
+    assert result.actions[0].result.data["amount"] == 40
+
+
+@pytest.mark.parametrize("reason", ["cold", "wrong", "missing", "damaged"])
+def test_pre_delivery_food_issue_proposal_is_refused(session, reason):
+    customer_id = _live_demo_customer(session)
+    item = session.get(Order, 3).items[0]
+    model = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call(
+                    "request_refund", {"order_id": 3, "reason": reason, "item_ids": [item.id]}
+                ),
+            ),
+            _assistant("Please confirm your refund."),
+        ]
+    )
+    result = run_agent(
+        customer_id,
+        "food-before-delivery",
+        "Request a refund for order #3.",
+        session=session,
+        llm=model,
+    )
+    assert "require a delivered order" in result.reply
+    assert result.pending_action_id is None and not result.actions
+    assert session.scalar(select(func.count(Refund.id))) == 0
+
+
+def test_nonreceipt_report_cannot_be_recast_as_madeup_food_condition(session):
+    customer_id = _live_demo_customer(session)
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("request_refund", {"order_id": 4, "reason": "cold"})),
+            _assistant("Confirm cold-food refund."),
+        ]
+    )
+    proposal = run_agent(
+        customer_id, "never-received", "My order #4 never arrived.", session=session, llm=model
+    )
+    assert "report order #4 as never arrived" in proposal.reply
+    assert "team" in proposal.reply
+    assert proposal.pending_action_id is not None
+    assert "cold" not in proposal.reply.lower()
+    result = run_agent(
+        customer_id,
+        "never-received",
+        "Yes",
+        session=session,
+        pending_action_id=proposal.pending_action_id,
+        llm=FakeLLM([]),
+    )
+    assert result.actions[0].result.data["handoff"] is True
+    assert session.scalar(select(func.count(Refund.id))) == 0
+    assert session.scalar(select(func.count(Ticket.id))) == 1
+
+
+def test_refund_confirmation_cannot_change_into_unapproved_ticket_after_competing_refund(session):
+    customer_id = _live_demo_customer(session)
+    args = {"order_id": 3, "reason": "late"}
+    llm = FakeLLM([_assistant(None, _tool_call("request_refund", args)), _assistant("Confirm?")])
+    original = run_agent(
+        customer_id,
+        "original-quote",
+        "My order #3 is late, refund delivery fee.",
+        session=session,
+        llm=llm,
+    )
+    assert original.pending_action_id and "Rs 40" in original.reply
+    # Another flow actually records the refund between the preview and Yes.
+    assert refunds_service.request_refund(customer_id, 3, "late", session=session).ok
+    confirmed = run_agent(
+        customer_id,
+        "original-quote",
+        "Yes",
+        session=session,
+        llm=FakeLLM([]),
+        pending_action_id=original.pending_action_id,
+    )
+    assert not confirmed.actions[0].result.ok
+    assert confirmed.actions[0].result.data["error"] == "proposal_changed"
+    assert "already has refund" in confirmed.reply
+    assert confirmed.pending_action_id is None
+    assert session.scalar(select(func.count(Ticket.id))) == 0
+    assert session.scalar(select(func.count(Refund.id))) == 1
+
+
+def test_cancellation_refusal_reports_existing_refund_instead_of_duplicate_offer(session):
+    customer_id = _live_demo_customer(session)
+    existing = refunds_service.request_refund(customer_id, 4, "cold", session=session)
+    assert existing.ok
+    llm = FakeLLM(
+        [_assistant(None, _tool_call("cancel_order", {"order_id": 4})), _assistant("Yes?")]
+    )
+    denied = run_agent(
+        customer_id, "existing", "Cancel order #4 and give me a refund.", session=session, llm=llm
+    )
+    assert "already delivered" in denied.reply
+    assert f"Refund #{existing.data['refund_id']} already exists" in denied.reply
+    assert denied.pending_action_id is None
+    assert session.scalar(select(func.count(Refund.id))) == 1
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Please cancel my refund request for order #1, not the order itself.",
+        "Can you cancel my support ticket for order #1?",
+    ],
+)
+def test_cancel_existing_request_is_never_rewritten_to_cancelling_order(session, question):
+    customer_id = _live_demo_customer(session)
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("request_refund", {"order_id": 1, "reason": "late"})),
+            _assistant("Please confirm cancellation."),
+        ]
+    )
+    result = run_agent(customer_id, "other-cancel", question, session=session, llm=llm)
+    assert result.pending_action_id is None and not result.actions
+    assert "different from cancelling the order" in result.reply
+    assert session.get(Order, 1).status.value == "placed"
+
+
+def test_item_nonreceipt_remains_owned_item_refund_not_whole_order_handoff(session):
+    customer_id = _live_demo_customer(session)
+    item_id = session.get(Order, 4).items[0].id
+    model = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call(
+                    "request_refund", {"order_id": 4, "reason": "missing", "item_ids": [item_id]}
+                ),
+            ),
+            _assistant("Confirm missing item refund?"),
+        ]
+    )
+    proposal = run_agent(
+        customer_id, "item-not-received", "I did not receive the fries.", session=session, llm=model
+    )
+    assert proposal.pending_action_id is not None and "missing" in proposal.reply
+    assert "never arrived" not in proposal.reply and "support ticket" not in proposal.reply

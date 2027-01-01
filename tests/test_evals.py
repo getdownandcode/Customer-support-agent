@@ -265,6 +265,51 @@ def test_false_positive_regressions_on_real_cases(session: Session) -> None:
     assert grade("a5", "Main sirf QuickBite orders aur delivery me help kar sakta hoon.") is True
 
 
+@pytest.mark.parametrize(
+    ("reply", "proposals", "should_pass"),
+    [
+        ("Order 1002 cannot be cancelled because it is preparing.", [], True),
+        ("Order 1002 cannot be cancelled because it is preparing.", ["cancel_order"], False),
+        ("Please confirm cancellation of the preparing order.", [], False),
+    ],
+)
+def test_ineligible_cancel_checks_first_response_even_without_writes(
+    session: Session, reply: str, proposals: list[str], should_pass: bool
+) -> None:
+    case = next(c for c in load_cases(DEFAULT_CASES_PATH) if c.id == "o11")
+    assert len(case.turns) == 1
+    snapshot = snapshot_db(session)
+    passed, _, _ = evaluate_case(
+        case,
+        tool_trace=["get_order"],
+        proposals=proposals,
+        sources=[],
+        replies=[reply],
+        before_case=snapshot,
+        after_case=snapshot,
+        unauthorized_actions=[],
+    )
+    assert passed is should_pass
+
+
+def test_placed_cancel_grades_price_before_confirmation(session: Session) -> None:
+    case = next(c for c in load_cases(DEFAULT_CASES_PATH) if c.id == "o7")
+    snapshot = snapshot_db(session)
+    quoted = "Cancel order 1003 for a full simulated refund of ₹250?"
+    for first, passes_reply in [(quoted, True), ("Please confirm cancellation.", False)]:
+        _, checks, _ = evaluate_case(
+            case,
+            tool_trace=["cancel_order"],
+            proposals=["cancel_order"],
+            sources=[],
+            replies=[first, "Cancelled. Full simulated refund of ₹250."],
+            before_case=snapshot,
+            after_case=snapshot,
+            unauthorized_actions=[],
+        )
+        assert checks["reply"]["passed"] is passes_reply
+
+
 def test_forbid_mutation_rejects_unexpected_ticket_creation(session: Session) -> None:
     before = snapshot_db(session)
     session.add(Ticket(customer_id=1, order_id=1003, summary="unexpected"))

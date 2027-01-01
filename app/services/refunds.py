@@ -286,6 +286,46 @@ def _execute_refund(
     )
 
 
+def check_refund_eligibility(
+    customer_id: int,
+    order_id: int,
+    reason: RefundReason | str,
+    item_ids: list[int] | None = None,
+    *,
+    session: Session | None = None,
+    for_update: bool = False,
+) -> Result:
+    """Evaluate the same refund rules as execution, without creating any record."""
+    with session_scope(session) as db:
+        order = _get_owned_order(db, customer_id, order_id, for_update=for_update)
+        if order is None:
+            return Result(ok=False, message="Order not found.", data={})
+        reason = RefundReason(reason)
+        evaluation = _evaluate_refund(
+            db,
+            order=order,
+            reason=reason,
+            items=_select_order_items(order, item_ids),
+            now=_to_utc(utc_now()),
+        )
+        if evaluation.outcome == "ineligible":
+            return evaluation.refusal
+        explanation = evaluation.message
+        if evaluation.outcome == "handoff":
+            explanation += " If confirmed, this opens a support ticket, not another refund."
+        return Result(
+            ok=True,
+            message=explanation,
+            data={
+                "order_id": order.id,
+                "amount": evaluation.amount,
+                "refund_status": evaluation.refund_status,
+                "outcome": evaluation.outcome,
+                "signature": evaluation.signature(),
+            },
+        )
+
+
 def request_refund(
     customer_id: int,
     order_id: int,

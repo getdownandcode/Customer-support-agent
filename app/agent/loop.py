@@ -22,7 +22,9 @@ from app.agent.tools import (
     ACTION_RESULT_TOOLS,
     MUTATING_TOOLS,
     TOOL_SCHEMAS,
+    CancelOrderArgs,
     ListOrdersArgs,
+    RequestRefundArgs,
     execute_tool,
     parse_tool_arguments,
     validate_tool_arguments,
@@ -155,6 +157,27 @@ def _acquire_conversation_lock(session: Session, customer_id: int, conversation_
         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
 
+# Cancellation already includes a full refund. A model must not invent a separate
+# complaint merely because a customer asks for the money back with cancellation.
+_DIRECT_CANCEL = re.compile(
+    r"(?:^|\b(?:please |could you |can you |would you |i (?:want|need) (?:you )?to ))"
+    r"(?:please )?cancel\s+(?:(?:my|the|this|that)\s+)?"
+    r"(?:(?:(?:latest|last) )?order\b|#?\d+\b)",
+    re.IGNORECASE,
+)
+_CANCEL_NON_ORDER = re.compile(
+    r"\bcancel\s+(?:(?:my|the|this|that|a)\s+)?(?:refund|support ticket|ticket|request)\b",
+    re.IGNORECASE,
+)
+_NOT_RECEIVED_REPORT = re.compile(
+    r"\b(?:order|delivery)(?:\s*#?\d+)?\s+(?:never arrived|did(?:n't| not) arrive|"
+    r"was not received)\b|\b(?:never received|never got|did(?:n't| not) receive|"
+    r"have(?:n't| not) received) (?:my|the|this|that) (?:entire |whole )?(?:order|delivery)\b",
+    re.IGNORECASE,
+)
+_CANCEL_TARGET = re.compile(r"\bcancel(?: (?:my|the))?(?: order)?\s*#?\s*(\d+)\b", re.IGNORECASE)
+
+
 def _describe_pending_action(tool_name: str, arguments: dict[str, Any]) -> str:
     if tool_name == "create_ticket":
         order_id = arguments.get("order_id")
@@ -163,7 +186,9 @@ def _describe_pending_action(tool_name: str, arguments: dict[str, Any]) -> str:
         return f"create a support ticket{scope} (summary: {summary})"
     order_id = arguments["order_id"]
     if tool_name == "cancel_order":
-        return f"cancel order #{order_id}"
+        return f"cancel order #{order_id} and record its full simulated refund"
+    if arguments["reason"] == "not_arrived":
+        return f"report order #{order_id} as never arrived to our support team"
     reason = str(arguments["reason"]).replace("_", " ")
     item_ids = arguments.get("item_ids") or []
     if item_ids:
@@ -221,6 +246,7 @@ def _extract_active_pending(history: list[Message]) -> PendingAction | None:
         tool=pending.tool,
         arguments=validated.model_dump(),
         proposed_at_message_id=pending.proposed_at_message_id,
+        preflight_signature=pending.preflight_signature,
     )
 
 
@@ -343,6 +369,7 @@ def _persist_assistant_message(
     sources: list[Source],
     actions: list[Action],
     proposed_pending: tuple[str, dict[str, Any]] | None,
+    preflight_signature: dict[str, Any] | None = None,
 ) -> Message:
     sources_payload = [source.model_dump(mode="json") for source in sources]
     actions_payload = [action.model_dump(mode="json") for action in actions]
@@ -365,11 +392,12 @@ def _persist_assistant_message(
             tool=tool_name,  # type: ignore[arg-type]
             arguments=arguments,
             proposed_at_message_id=assistant_msg.id,
+            preflight_signature=preflight_signature,
         )
         assistant_msg.meta_json = {
             "sources": sources_payload,
             "actions": actions_payload,
-            "pending_action": pending_model.model_dump(mode="json"),
+            "pending_action": pending_model.model_dump(mode="json", exclude_none=True),
         }
         session.flush()
     return assistant_msg
@@ -383,6 +411,10 @@ def _process_tool_call(
     proposed_pending: tuple[str, dict[str, Any]] | None,
     ticket_permission: TicketIntent,
     ticket_already_created: bool,
+    cancellation_requested: bool,
+    cancellation_target: int | None,
+    not_received_report: bool = False,
+    non_order_cancellation: bool = False,
     conversation_id: str | None = None,
     origin_message_id: int | None = None,
 ) -> tuple[Result, list[Source], Action | None, tuple[str, dict[str, Any]] | None]:
@@ -454,6 +486,77 @@ def _process_tool_call(
             proposed_pending,
         )
 
+    if tool_name in MUTATING_TOOLS and non_order_cancellation:
+        result = Result(
+            ok=False,
+            message=(
+                "Cancelling a refund request or support ticket is different from cancelling "
+                "the order. No order changes were made. Please check Refunds & tickets or "
+                "ask our team for help with that request."
+            ),
+            data={"proposal_refused": True},
+        )
+        return result, [], None, None
+
+    if tool_name in MUTATING_TOOLS and cancellation_requested:
+        order_id = validated_args.order_id
+        if cancellation_target is not None and order_id != cancellation_target:
+            result = Result(
+                ok=False,
+                message=(
+                    f"Please check the requested order #{cancellation_target}, not #{order_id}."
+                ),
+                data={"proposal_refused": True},
+            )
+            return result, [], None, None
+        if tool_name == "request_refund":
+            # Explicit cancellation + refund is one cancellation, not a fabricated food issue.
+            tool_name, validated_args = "cancel_order", CancelOrderArgs(order_id=order_id)
+
+    if tool_name == "request_refund" and not_received_report:
+        # An actual non-delivery report cannot establish the condition of unseen food.
+        validated_args = RequestRefundArgs(
+            order_id=validated_args.order_id, reason="not_arrived", item_ids=[]
+        )
+
+    preview = None
+    if tool_name in MUTATING_TOOLS:
+        preview, _ = execute_tool(
+            tool_name, validated_args, customer_id=customer_id, session=session, preflight=True
+        )
+        if not preview.ok:
+            message = preview.message
+            if tool_name == "cancel_order" and preview.data.get("status"):
+                # Check the real late-delivery policy without proposing another mutation.
+                alternative, _ = execute_tool(
+                    "request_refund",
+                    RequestRefundArgs(order_id=validated_args.order_id, reason="late"),
+                    customer_id=customer_id,
+                    session=session,
+                    preflight=True,
+                )
+                signature = alternative.data.get("signature") or {}
+                if alternative.ok and signature.get("existing_refund_id") is not None:
+                    message += (
+                        f" Refund #{signature['existing_refund_id']} already exists "
+                        f"({signature['existing_refund_status']}). No new refund was requested."
+                    )
+                elif alternative.ok and alternative.data.get("outcome") == "eligible":
+                    amount = alternative.data["amount"]
+                    message += (
+                        f" The actual delivery is over 30 minutes past its ETA, so a ₹{amount:,} "
+                        "delivery-fee refund is eligible. Ask for that refund if you want it."
+                    )
+                else:
+                    message += (
+                        " If there was a genuine delivery or item problem, tell me what happened "
+                        "so I can check the applicable refund rules. Food issues require delivery."
+                    )
+            result = Result(
+                ok=False, message=message, data={**preview.data, "proposal_refused": True}
+            )
+            return result, [], None, None
+
     if tool_name in MUTATING_TOOLS or (
         tool_name == "create_ticket" and ticket_permission != "requested"
     ):
@@ -468,6 +571,8 @@ def _process_tool_call(
                 ),
                 data={
                     "confirmation_required": True,
+                    "eligibility": preview.message if preview is not None else None,
+                    "signature": preview.data.get("signature") if preview is not None else None,
                     "tool": tool_name,
                     "arguments": dumped_args,
                 },
@@ -547,12 +652,30 @@ def run_agent(
                     "That reply could not be matched to the pending request. No changes were made. "
                 )
                 replacement = None
+                replacement_signature = None
                 if active_pending is not None:
                     replacement = (active_pending.tool, active_pending.arguments)
-                    reply += (
-                        "Review this request before replying again. "
-                        + _format_confirmation_prompt(*replacement)
-                    )
+                    replacement_signature = active_pending.preflight_signature
+                    if active_pending.tool in MUTATING_TOOLS:
+                        validated, error = validate_tool_arguments(*replacement)
+                        if validated is not None and error is None:
+                            preview, _ = execute_tool(
+                                active_pending.tool,
+                                validated,
+                                customer_id=customer_id,
+                                session=db,
+                                preflight=True,
+                            )
+                            reply += preview.message + " "
+                            if preview.ok:
+                                replacement_signature = preview.data.get("signature")
+                            else:
+                                replacement = None
+                    if replacement:
+                        reply += (
+                            "Review this request before replying again. "
+                            + _format_confirmation_prompt(*replacement)
+                        )
                 else:
                     reply += (
                         "There is no pending request. Please tell me what you would like to do."
@@ -565,6 +688,7 @@ def run_agent(
                     sources=[],
                     actions=[],
                     proposed_pending=replacement,
+                    preflight_signature=replacement_signature,
                 )
                 return ChatResponse(
                     reply=reply,
@@ -579,14 +703,43 @@ def run_agent(
                     active_pending.tool, active_pending.arguments
                 )
                 if validated is not None and validation_err is None:
-                    result, _ = execute_tool(
-                        active_pending.tool,
-                        validated,
-                        customer_id=customer_id,
-                        session=db,
-                        conversation_id=cleaned_conversation,
-                        origin_message_id=user_msg.id,
-                    )
+                    preview_result = None
+                    if active_pending.tool in MUTATING_TOOLS:
+                        # Keep the order locked until the confirmed operation finishes.
+                        # A formerly eligible refund must not become an unconfirmed ticket.
+                        preview_result, _ = execute_tool(
+                            active_pending.tool,
+                            validated,
+                            customer_id=customer_id,
+                            session=db,
+                            preflight=True,
+                            lock_order=True,
+                        )
+                    if preview_result is not None and not preview_result.ok:
+                        result = preview_result
+                    elif preview_result is not None and (
+                        active_pending.preflight_signature is None
+                        or active_pending.preflight_signature
+                        != preview_result.data.get("signature")
+                    ):
+                        result = Result(
+                            ok=False,
+                            message=(
+                                f"The request has changed. {preview_result.message} "
+                                "Please review and request a new confirmation. "
+                                "No changes were made."
+                            ),
+                            data={"error": "proposal_changed"},
+                        )
+                    else:
+                        result, _ = execute_tool(
+                            active_pending.tool,
+                            validated,
+                            customer_id=customer_id,
+                            session=db,
+                            conversation_id=cleaned_conversation,
+                            origin_message_id=user_msg.id,
+                        )
                     action = Action(tool=active_pending.tool, result=result)
                     _persist_assistant_message(
                         db,
@@ -632,6 +785,15 @@ def run_agent(
         exhausted = False
         lookup_tools: set[str] = set()
         lookup_results: list[Result] = []
+        proposal_refusals: list[str] = []
+        proposal_eligibility: str | None = None
+        proposal_signature: dict[str, Any] | None = None
+        non_order_cancellation = bool(_CANCEL_NON_ORDER.search(cleaned_message))
+        cancellation_requested = (
+            bool(_DIRECT_CANCEL.search(cleaned_message)) and not non_order_cancellation
+        )
+        target = _CANCEL_TARGET.search(cleaned_message) if cancellation_requested else None
+        cancellation_target = int(target.group(1)) if target else None
         reply = ""
         llm_client = (
             llm
@@ -651,6 +813,36 @@ def run_agent(
 
             if not raw_tool_calls:
                 content = assistant_response.get("content")
+                if (
+                    cancellation_requested
+                    and cancellation_target is not None
+                    and attempted_calls < max_calls
+                    and not proposal_refusals
+                    and (not proposed_pending or proposed_pending[0] != "cancel_order")
+                ):
+                    # The user explicitly named the cancellation, even if the model did not.
+                    notify("Checking whether your order can be cancelled…")
+                    result, _, _, proposed_pending = _process_tool_call(
+                        {
+                            "function": {
+                                "name": "cancel_order",
+                                "arguments": {"order_id": cancellation_target},
+                            }
+                        },
+                        customer_id=customer_id,
+                        session=db,
+                        proposed_pending=None,
+                        ticket_permission=ticket_permission,
+                        ticket_already_created=False,
+                        cancellation_requested=True,
+                        cancellation_target=cancellation_target,
+                    )
+                    attempted_calls += 1
+                    if result.data.get("proposal_refused"):
+                        proposal_refusals.append(result.message)
+                    if result.data.get("confirmation_required"):
+                        proposal_eligibility = result.data.get("eligibility")
+                        proposal_signature = result.data.get("signature")
                 if lookup_tools <= {"list_requests", "get_request"}:
                     content = (
                         refund_status_reply(lookup_results, content, cleaned_message) or content
@@ -667,12 +859,17 @@ def run_agent(
                         attempted_calls += 1
                         lookup_results.append(result)
                     content = order_status_reply(lookup_results, cleaned_message) or content
+                if proposal_refusals and proposed_pending is None and not actions:
+                    content = " ".join(dict.fromkeys(proposal_refusals))
                 reply = _finalize_reply(
                     content,
                     actions,
                     proposed_pending,
-                    verified_reads=any(result.ok for result in lookup_results),
+                    verified_reads=bool(proposal_refusals)
+                    or any(result.ok for result in lookup_results),
                 )
+                if proposed_pending and proposal_eligibility:
+                    reply = f"{proposal_eligibility}\n\n{reply}"
                 break
 
             normalized_calls = [
@@ -713,9 +910,18 @@ def run_agent(
                     ticket_already_created=any(
                         item.tool == "create_ticket" and item.result.ok for item in actions
                     ),
+                    cancellation_requested=cancellation_requested,
+                    cancellation_target=cancellation_target,
+                    not_received_report=bool(_NOT_RECEIVED_REPORT.search(cleaned_message)),
+                    non_order_cancellation=non_order_cancellation,
                     conversation_id=cleaned_conversation,
                     origin_message_id=user_msg.id,
                 )
+                if result.data.get("proposal_refused"):
+                    proposal_refusals.append(result.message)
+                if result.data.get("confirmation_required"):
+                    proposal_eligibility = result.data.get("eligibility")
+                    proposal_signature = result.data.get("signature")
                 if name in {"list_requests", "get_request", "list_orders", "get_order"}:
                     lookup_results.append(result)
                 if new_sources:
@@ -732,6 +938,9 @@ def run_agent(
 
             if exhausted:
                 proposed_pending = None
+                if proposal_refusals and not actions:
+                    reply = " ".join(dict.fromkeys(proposal_refusals))
+                    break
                 if lookup_tools <= {"list_requests", "get_request"}:
                     reply = (
                         "I couldn’t finish checking your requests in one turn. "
@@ -760,6 +969,7 @@ def run_agent(
             sources=sources,
             actions=actions,
             proposed_pending=proposed_pending,
+            preflight_signature=proposal_signature if proposed_pending else None,
         )
         return ChatResponse(
             reply=reply,

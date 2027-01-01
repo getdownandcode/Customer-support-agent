@@ -330,3 +330,24 @@ test('unsent confirmation text binds at composition, before a same-account reloa
     assert.equal(posts[0].pending_action_id,2,'unsent old decision must not acquire new proposal ID');
   });
 });
+
+test('action cards separate the outcome, suppress duplicate copy, and retain distinct details', async () => {
+  const denial = 'Order 3 cannot be cancelled because it is already on the way.';
+  const detail = 'The cancellation created a full simulated refund.';
+  const row = (id, content, ok, message, data) => ({
+    id, role:'assistant', content, created_at:'2027-01-01T00:00:00Z',
+    meta_json:{actions:[{tool:'cancel_order', result:{ok, message, data}}]},
+  });
+  await visit({history:id => [
+    row(1, denial, false, denial, {}),
+    row(2, 'Order #1 was cancelled.', true, detail, {refund_id:2,amount:230}),
+  ].map(r => ({...r, conversation_id:id}))}, async page => {
+    const cards = page.locator('.action-item');
+    await cards.nth(1).waitFor();
+    assert.equal(await cards.first().locator('.action-item__header').textContent(), 'Cancel order Not completed');
+    assert.equal(await page.getByText(denial,{exact:true}).count(), 1);
+    assert.equal(await cards.nth(1).locator('.action-item__header').textContent(), 'Cancel order Done');
+    assert.equal(await cards.nth(1).getByText(detail,{exact:true}).isVisible(), true);
+    assert.equal(await cards.nth(1).getByRole('link',{name:'Track refund #2'}).count(), 1);
+  });
+});
