@@ -339,13 +339,14 @@ def test_tracking_read_is_bound_to_bootstrapped_session(client, monkeypatch, eng
         b = provision_identity("https://id.example", "B", customer_id=2, session=db)
         raw_a, auth_a = create_auth_session(a.id, session=db, ttl_seconds=3600)
         raw_b, auth_b = create_auth_session(b.id, session=db, ttl_seconds=3600)
+        csrf_a, csrf_b = auth_a.csrf_token, auth_b.csrf_token
         create_ticket(1, "A only", session=db)
         other = create_ticket(2, "B only", session=db).id
     client.cookies.set("qb_session", raw_a)
-    headers = {"X-CSRF-Token": auth_a.csrf_token}
+    headers = {"X-CSRF-Token": csrf_a}
     assert client.get("/api/requests", headers=headers).json()["items"][0]["reason"] == "A only"
     client.cookies.set("qb_session", raw_b)
     for path in ("/api/requests", f"/api/requests/ticket/{other}"):
         assert client.get(path, headers=headers).status_code == 401
-    fresh = client.get("/api/requests", headers={"X-CSRF-Token": auth_b.csrf_token})
+    fresh = client.get("/api/requests", headers={"X-CSRF-Token": csrf_b})
     assert fresh.status_code == 200 and fresh.json()["items"][0]["reason"] == "B only"
