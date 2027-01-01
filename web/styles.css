@@ -1297,8 +1297,9 @@ a.button {
     align-items: start;
     gap: var(--space-8);
     padding: var(--space-8) var(--space-10);
-    height: calc(100dvh - 62px);
-    min-height: 620px;
+    /* Keep the chat/orders row viewport-sized; requests are a separate row. */
+    grid-template-rows: minmax(556px, calc(100dvh - 62px - var(--space-8) - var(--space-8))) auto;
+    height: auto;
   }
 
   .chat-workspace {
