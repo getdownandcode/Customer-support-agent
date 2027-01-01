@@ -13,6 +13,19 @@ _UNSUPPORTED_PAYOUT = re.compile(
 )
 
 
+# Ordinary request status is just a record lookup. Explain the demo limitation
+# when the customer's question is about receiving money or the payout timeline.
+_PAYOUT_QUESTION = re.compile(
+    r"\b(?:bank|payment|payout|paid|credit(?:ed)?|transfer(?:red|s)?|deposited|disbursed|sent|"
+    r"processed|processing|"
+    r"money|cash|timeline|timing|timeframe|when|how long)\b"
+    r"|\b(?:received?|get|got) (?:my |the )?refund\b"
+    r"|\brefund (?:arrived|reached|gone through|go through)\b",
+    re.IGNORECASE,
+)
+REFUND_DISCLOSURE = "These are simulated refunds. No money is transferred."
+
+
 def _latest_request_pages(reads: list[Result], kind: str) -> list[dict]:
     """Follow only the newest compatible query's exact cursor chain."""
     pages = [
@@ -92,9 +105,12 @@ def _current_records(reads: list[Result], kind: str, question: str) -> tuple[lis
 def refund_status_reply(reads: list[Result], draft: str | None, question: str) -> str | None:
     if not reads:
         return None
+    payout_question = bool(_PAYOUT_QUESTION.search(question))
     last = reads[-1]
     if not last.ok:
-        return last.message if last.data.get("simulated_refunds") else None
+        if not last.data.get("simulated_refunds"):
+            return None
+        return f"{last.message}\n\n{REFUND_DISCLOSURE}" if payout_question else last.message
     if not any(read.data.get("simulated_refunds") for read in reads):
         return None
 
@@ -106,13 +122,14 @@ def refund_status_reply(reads: list[Result], draft: str | None, question: str) -
     refund_rows, more_refunds = _current_records(reads, "refund", question)
     ticket_rows, more_tickets = _current_records(reads, "ticket", question)
     if not refund_requested or ticket_requested:
-        if ticket_rows and not _UNSUPPORTED_PAYOUT.search(draft or ""):
+        if ticket_rows and not payout_question and not _UNSUPPORTED_PAYOUT.search(draft or ""):
             return None
     else:
         ticket_rows, more_tickets = [], False
 
     if not refund_rows and not ticket_rows:
-        return "No matching refund records."
+        message = "No matching refund records."
+        return f"{message}\n\n{REFUND_DISCLOSURE}" if payout_question else message
     rows = refund_rows + ticket_rows
     reply = []
     if len(refund_rows) > 1:
@@ -141,7 +158,8 @@ def refund_status_reply(reads: list[Result], draft: str | None, question: str) -
             reply.append("This is a partial history.")
     if more_refunds or more_tickets:
         reply.append("There are more requests on the next page.")
-    reply.append("These are simulated refunds. No money is transferred.")
+    if payout_question:
+        reply.append(REFUND_DISCLOSURE)
     return "\n\n".join(reply)
 
 

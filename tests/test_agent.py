@@ -1429,7 +1429,7 @@ def test_refund_status_uses_recorded_inr_amounts_and_not_model_payout_promises(s
     assert "| Refund | Order | Amount | Status |\n| --- | --- | ---: | --- |" in answer.reply
     assert f"| #{orders['Demo · Bowl Kitchen']} | ₹180 | approved |" in answer.reply
     assert f"| #{orders['Demo · Dumpling Club']} | ₹450 | pending team review |" in answer.reply
-    assert "No money is transferred." in answer.reply
+    assert "No money is transferred." not in answer.reply
     assert "$" not in answer.reply and "processed" not in answer.reply and "999" not in answer.reply
     assert _last_tool_payload(llm)["data"]["currency"] == "INR"
     assert (
@@ -1488,6 +1488,7 @@ def test_refund_detail_preserves_recorded_decision_and_history(session):
     assert "created (pending)" in answer.reply and "reviewed (rejected)" in answer.reply
     assert "Reason: wrong." in answer.reply
     assert "paid" not in answer.reply and answer.actions == []
+    assert "No money is transferred." not in answer.reply
 
 
 def test_mixed_ticket_and_refund_lookups_keep_public_reply_context(session):
@@ -1529,7 +1530,7 @@ def test_refund_chip_survives_an_unfiltered_page(session):
         ]
     )
     result = run_agent(1, "chip", "What is the status of my refunds?", session=session, llm=llm)
-    assert "₹50" in result.reply and "No money is transferred" in result.reply
+    assert "₹50" in result.reply and "No money is transferred" not in result.reply
     assert "$" not in result.reply and "Ticket #" not in result.reply
 
 
@@ -1781,7 +1782,7 @@ def test_mixed_refund_lookup_fallback_keeps_ticket_detail_and_refund_rows(sessio
     assert f"Refund #{refund.data['refund_id']}" in result.reply and "₹50" in result.reply
     assert f"Ticket #{ticket.id}: open." in result.reply
     assert "The courier has new directions." in result.reply
-    assert "No money is transferred" in result.reply and "$" not in result.reply
+    assert "No money is transferred" not in result.reply and "$" not in result.reply
 
 
 def test_order_scope_preserves_found_result_when_another_requested_order_is_absent(session):
@@ -2347,3 +2348,52 @@ def test_item_nonreceipt_remains_owned_item_refund_not_whole_order_handoff(sessi
     )
     assert proposal.pending_action_id is not None and "missing" in proposal.reply
     assert "never arrived" not in proposal.reply and "support ticket" not in proposal.reply
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "When will my refund reach my bank account?",
+        "Was my refund paid to my original payment method?",
+        "How long will it take to receive my refund?",
+        "Will you transfer my refund?",
+        "Has my refund arrived?",
+    ],
+)
+def test_refund_payout_questions_still_disclose_simulated_record_and_ignore_bad_model(
+    session, question
+):
+    refund = refunds_service.request_refund(1, 1004, "cold", session=session)
+    llm = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call(
+                    "get_request", {"kind": "refund", "request_id": refund.data["refund_id"]}
+                ),
+            ),
+            _assistant(
+                "Your $50 refund has been credited and another $200 will reach your bank shortly."
+            ),
+        ]
+    )
+    result = run_agent(1, "payout-questions", question, session=session, llm=llm)
+    assert "₹50" in result.reply and "approved" in result.reply
+    assert "These are simulated refunds. No money is transferred." in result.reply
+    assert "$" not in result.reply and "credited" not in result.reply and "200" not in result.reply
+    assert not result.actions
+
+
+def test_ordinary_refund_table_does_not_repeat_demo_footer_for_accurate_model(session):
+    refunds_service.request_refund(1, 1004, "cold", session=session)
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {"kind": "refund"})),
+            _assistant("Your ₹50 approved refund is recorded."),
+        ]
+    )
+    result = run_agent(
+        1, "ordinary-refund", "What is the status of my refunds?", session=session, llm=llm
+    )
+    assert "₹50" in result.reply and "approved" in result.reply
+    assert "No money is transferred" not in result.reply
