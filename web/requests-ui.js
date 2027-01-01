@@ -223,9 +223,10 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
           replyError.hidden = true;
           try {
             await api.replyToTicket(id, text);
-            if (!active || selected?.kind !== kind || selected?.id !== id) return;
+            if (!active || epoch !== detailEpoch || sessionEpoch !== authEpoch) return;
             await open(kind, id, { focus: false });
           } catch (error) {
+            if (!active || epoch !== detailEpoch || sessionEpoch !== authEpoch) return;
             if (error instanceof ApiError && error.status === 401) {
               if (error.sessionExpired !== false) onSessionExpired();
               return;

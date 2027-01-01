@@ -40,7 +40,7 @@ def _clean_conversation_id(conversation_id: object) -> str | None:
 
 
 def _owned_conversation(db: Session, customer_id: int, conversation_id: str | None) -> str | None:
-    """Accept a conversation only when it is not owned by another customer."""
+    """Accept a conversation only after finding messages owned by this customer."""
     cleaned = _clean_conversation_id(conversation_id)
     if cleaned is None:
         return None

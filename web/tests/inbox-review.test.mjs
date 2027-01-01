@@ -69,3 +69,37 @@ test('stale reply cannot erase a newer draft after reopening the same ticket', a
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(root.querySelectorAll('textarea')[0].value, 'new draft');
 });
+
+for (const privateNote of [false, true]) {
+  test(`pending ${privateNote ? 'note' : 'reply'} stays single-flight across summary renders`, async () => {
+    const doc = createFakeDocument('<section id="ticket-detail"></section>');
+    const delayed = createDeferred();
+    const errors = [];
+    let posts = 0;
+    const send = () => { posts += 1; return delayed.promise; };
+    const ui = createInboxUi(doc, { api: {
+      getInboxTicket: async id => detail(id), replyTicket: send, noteTicket: send,
+      summarizeTicket: async () => ({ summary: 'done', label: 'AI-generated summary' }),
+    }, onError: message => errors.push(message) });
+    await ui.open(1);
+    const root = doc.getElementById('ticket-detail');
+    const position = privateNote ? -1 : -2;
+    const form = root.querySelectorAll('form').at(position);
+    const input = form.querySelectorAll('textarea')[0];
+    input.value = 'keep';
+    await input.dispatchEvent({ type: 'input' });
+    const posting = form.dispatchEvent({ type: 'submit' });
+    await root.querySelectorAll('button').find(b => b.textContent === 'Generate AI summary').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const rebuilt = root.querySelectorAll('form').at(position);
+    assert.equal(rebuilt.querySelectorAll('button')[0].disabled, true);
+    await rebuilt.dispatchEvent({ type: 'submit' });
+    assert.equal(posts, 1);
+    delayed.reject(new Error('Could not save this message'));
+    await posting;
+    assert.deepEqual(errors, ['Could not save this message']);
+    const recovered = root.querySelectorAll('form').at(position);
+    assert.equal(recovered.querySelectorAll('button')[0].disabled, false);
+    assert.equal(recovered.querySelectorAll('textarea')[0].value, 'keep');
+  });
+}

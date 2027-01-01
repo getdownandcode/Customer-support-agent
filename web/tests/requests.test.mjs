@@ -425,3 +425,26 @@ test('incompatible status is cleared when changing request type', async () => {
   assert.equal(page.el('requests-filter-status').value, '');
   assert.deepEqual(calls[1], { cursor: null, kind: 'refund', status: null });
 });
+
+test('late customer reply cannot erase a draft after reopening the same request', async () => {
+  const pending = createDeferred();
+  let reads = 0;
+  const page = setup({
+    async getRequest() { reads += 1; return { ...ticket, legacy_history: true, events: [], replies: [] }; },
+    async replyToTicket() { return pending.promise; },
+  });
+  await page.ui.start();
+  await page.ui.navigate('#requests/ticket/5');
+  const oldForm = page.el('request-detail').querySelectorAll('form')[0];
+  oldForm.querySelectorAll('textarea')[0].value = 'old reply';
+  const posting = oldForm.dispatchEvent({ type: 'submit' });
+  await page.ui.navigate('#requests');
+  await page.ui.navigate('#requests/ticket/5');
+  const newer = page.el('request-detail').querySelectorAll('textarea')[0];
+  newer.value = 'new draft';
+  const before = reads;
+  pending.resolve({ ok: true });
+  await posting;
+  assert.equal(reads, before);
+  assert.equal(page.el('request-detail').querySelectorAll('textarea')[0].value, 'new draft');
+});

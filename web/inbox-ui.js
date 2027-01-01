@@ -23,6 +23,7 @@ export function createInboxUi(
   let summaryText = '';
   let summaryLabel = '';
   const drafts = new Map();
+  const pendingForms = new Map();
 
   function time(value) {
     return node('time', formatDateTime(value), {
@@ -61,9 +62,11 @@ export function createInboxUi(
   }
 
   async function runAction(button, action, success, { reload = true } = {}) {
+    const actionEpoch = epoch;
     button.disabled = true;
     try {
       const result = await action();
+      if (!active || actionEpoch !== epoch) return;
       if (result && result.ok === false) {
         onError(result.message || 'Action failed.');
       } else {
@@ -72,6 +75,7 @@ export function createInboxUi(
       if (reload && current) await open(current.id, { focus: false });
       onReload();
     } catch (error) {
+      if (!active || actionEpoch !== epoch) return;
       if (error instanceof ApiError && error.status === 401) {
         onSessionExpired();
         return;
@@ -84,7 +88,7 @@ export function createInboxUi(
     }
   }
 
-  function replyForm({ title, fieldId, placeholder, submitLabel, onSubmit, className = '' }) {
+  function replyForm({ title, fieldId, ticketId, placeholder, submitLabel, onSubmit, className = '' }) {
     const form = node('form', null, { novalidate: true },
       `request-reply ${className}`.trim());
     const label = node('label', title);
@@ -105,13 +109,15 @@ export function createInboxUi(
     form.appendChild(status);
     input.value = drafts.get(fieldId) || '';
     input.addEventListener('input', () => drafts.set(fieldId, input.value));
-    let busy = false;
+    button.disabled = pendingForms.has(fieldId);
+    if (button.disabled) status.textContent = 'Sending…';
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const body = String(input.value || '').trim();
-      if (!body || busy) return;
+      if (!body || pendingForms.has(fieldId)) return;
       const formEpoch = epoch;
-      busy = true;
+      const submission = {};
+      pendingForms.set(fieldId, submission);
       button.disabled = true;
       status.textContent = 'Sending…';
       try {
@@ -127,9 +133,12 @@ export function createInboxUi(
           return;
         }
         status.textContent = errorMessage(error, 'Could not save. Please try again.');
+        onError(status.textContent);
       } finally {
-        busy = false;
-        button.disabled = false;
+        if (pendingForms.get(fieldId) === submission) {
+          pendingForms.delete(fieldId);
+          if (active && current?.id === ticketId && current.detail) render(current.detail);
+        }
       }
     });
     return form;
@@ -237,10 +246,12 @@ export function createInboxUi(
         assignStatus.textContent = 'Enter a positive staff ID.';
         return;
       }
+      const assignEpoch = epoch;
       assignButton.disabled = true;
       assignStatus.textContent = 'Assigning…';
       try {
         const result = await api.assignTicket(detail.id, staffId);
+        if (!active || assignEpoch !== epoch) return;
         if (result && result.ok === false) {
           assignStatus.textContent = result.message || 'Could not assign ticket.';
         } else {
@@ -249,6 +260,7 @@ export function createInboxUi(
           if (current?.id === detail.id) await open(detail.id, { focus: false });
         }
       } catch (error) {
+        if (!active || assignEpoch !== epoch) return;
         if (error instanceof ApiError && error.status === 401) {
           onSessionExpired();
           return;
@@ -306,6 +318,7 @@ export function createInboxUi(
     fragment.push(replyForm({
       title: 'Public reply to customer',
       fieldId: `ticket-reply-${detail.id}`,
+      ticketId: detail.id,
       placeholder: 'Write a public reply visible in the customer request…',
       submitLabel: 'Send public reply',
       className: 'ticket-public-reply',
@@ -323,6 +336,7 @@ export function createInboxUi(
     fragment.push(replyForm({
       title: 'Private staff note (never shown to customer)',
       fieldId: `ticket-note-${detail.id}`,
+      ticketId: detail.id,
       placeholder: 'Write a private note for staff only…',
       submitLabel: 'Add private note',
       className: 'ticket-private-note',
@@ -389,6 +403,7 @@ export function createInboxUi(
     clear() {
       active = false;
       drafts.clear();
+      pendingForms.clear();
       close();
     },
   };
