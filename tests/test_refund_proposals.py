@@ -95,6 +95,21 @@ def test_preview_outcomes(session, reference_time, order, reason, items, outcome
     assert counts(session) == (0, 0)
 
 
+def test_foreign_item_is_rejected_before_a_guided_handoff(session, reference_time):
+    # Chat can hand duplicate requests to staff; a guided preview must first own every item.
+    existing = request_refund(1, 1004, "cold", session=session)
+    assert existing.ok
+
+    guided = preview(session, reference_time, reason="wrong", items=[20011])
+    assert guided["outcome"] == "ineligible" and guided["proposal"] is None
+    assert guided["item_ids"] == [] and "do not belong" in guided["message"]
+    assert counts(session) == (1, 0)
+
+    chat = request_refund(1, 1004, "wrong", [20011], session=session)
+    assert chat.data["existing_refund_id"] == existing.data["refund_id"]
+    assert chat.data["handoff"] and counts(session) == (1, 1)
+
+
 def test_quantities_normalization_and_zero_value(session, reference_time):
     order = session.get(Order, 1004)
     order.items[0].qty = 2

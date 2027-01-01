@@ -1,3 +1,5 @@
+"""Deterministic refund policy: evaluate a request before performing any writes."""
+
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -17,7 +19,6 @@ LATE_THRESHOLD = timedelta(minutes=30)
 COLD_FOOD_REFUND_AMOUNT = 50
 AUTO_APPROVAL_LIMIT = 300
 
-_ITEM_REASONS = frozenset({RefundReason.MISSING, RefundReason.WRONG, RefundReason.DAMAGED})
 _VALID_DECISIONS = frozenset({RefundStatus.APPROVED.value, RefundStatus.REJECTED.value})
 
 
@@ -29,14 +30,13 @@ def _to_utc(value: datetime) -> datetime:
 
 def _duplicate_handoff(
     db: Session,
-    *,
-    customer_id: int,
-    order_id: int,
+    order: Order,
     reason: RefundReason,
     existing_refund: Refund,
 ) -> Result:
+    order_id = order.id
     ticket = create_ticket(
-        customer_id=customer_id,
+        customer_id=order.customer_id,
         order_id=order_id,
         summary=(
             f"Duplicate refund request for order {order_id} "
@@ -62,146 +62,103 @@ def _duplicate_handoff(
     )
 
 
-def _validate_item_ids(
-    item_ids: list[int] | None,
-    order: Order,
-    *,
-    required: bool,
-) -> tuple[list[OrderItem] | None, str | None]:
+def _order_refusal(order: Order, message: str, **details) -> Result:
+    return Result(ok=False, message=message, data={"order_id": order.id, **details})
+
+
+def _select_order_items(order: Order, item_ids: list[int] | None) -> list[OrderItem] | Result:
+    """Resolve only items from this order; never coerce IDs or count an item twice."""
     if item_ids is None:
-        raw_ids: list[object] = []
-    elif isinstance(item_ids, (list, tuple)):
-        raw_ids = list(item_ids)
-    else:
-        return None, "item_ids must be a list of item IDs."
+        return []
+    if not isinstance(item_ids, (list, tuple)):
+        return _order_refusal(order, "item_ids must be a list of item IDs.")
 
-    if required and not raw_ids:
-        return None, "Please select at least one item for this refund reason."
-
-    if not raw_ids:
-        return [], None
-
-    seen: set[int] = set()
+    if not item_ids:
+        return []
     items_by_id = {item.id: item for item in order.items}
-    selected: list[OrderItem] = []
-
-    for item_id in raw_ids:
+    selected: dict[int, OrderItem] = {}
+    for item_id in item_ids:
         if not _is_valid_id(item_id):
-            return None, "All item IDs must be valid positive integers."
-        if item_id in seen:
-            return None, f"Duplicate item ID {item_id} is not allowed."
-        item = items_by_id.get(item_id)
-        if item is None:
-            return None, f"One or more selected items do not belong to order {order.id}."
-        seen.add(item_id)
-        selected.append(item)
-
-    return selected, None
+            return _order_refusal(order, "All item IDs must be valid positive integers.")
+        if item_id in selected:
+            return _order_refusal(order, f"Duplicate item ID {item_id} is not allowed.")
+        if item_id not in items_by_id:
+            return _order_refusal(
+                order, f"One or more selected items do not belong to order {order.id}."
+            )
+        selected[item_id] = items_by_id[item_id]
+    return list(selected.values())
 
 
 def _check_delivery_window(order: Order, now: datetime) -> Result | None:
     if order.delivered_at is None:
-        return Result(
-            ok=False,
-            message=f"Delivery time is unavailable for order {order.id}.",
-            data={"order_id": order.id},
-        )
+        return _order_refusal(order, f"Delivery time is unavailable for order {order.id}.")
     if now - _to_utc(order.delivered_at) > REPORT_WINDOW:
-        return Result(
-            ok=False,
-            message=f"Order {order.id} is outside the 24-hour refund report window.",
-            data={"order_id": order.id},
+        return _order_refusal(
+            order, f"Order {order.id} is outside the 24-hour refund report window."
         )
     return None
 
 
-def _compute_refund_amount(
-    order: Order,
-    reason: RefundReason,
-    item_ids: list[int] | None,
-    now: datetime,
-) -> tuple[int | None, Result | None]:
-    if reason in _ITEM_REASONS or reason == RefundReason.COLD:
-        if order.status != OrderStatus.DELIVERED:
-            status_label = order.status.value.replace("_", " ")
-            issue_label = "cold food" if reason == RefundReason.COLD else f"{reason.value} items"
-            return None, Result(
-                ok=False,
-                message=(
-                    f"Refunds for {issue_label} require a delivered order "
-                    f"(order {order.id} is {status_label})."
-                ),
-                data={"order_id": order.id, "status": order.status.value},
-            )
-        window_error = _check_delivery_window(order, now)
-        if window_error is not None:
-            return None, window_error
-
-        selected_items, error = _validate_item_ids(
-            item_ids,
-            order,
-            required=reason in _ITEM_REASONS,
-        )
-        if error is not None or selected_items is None:
-            return None, Result(
-                ok=False,
-                message=error or "Invalid item selection.",
-                data={"order_id": order.id},
-            )
-
-        if reason == RefundReason.COLD:
-            return COLD_FOOD_REFUND_AMOUNT, None
-
-        amount = sum(item.price * item.qty for item in selected_items)
-        if amount <= 0:
-            return None, Result(
-                ok=False,
-                message=f"The selected items on order {order.id} have no refundable value.",
-                data={"order_id": order.id},
-            )
-        return amount, None
-
-    # RefundReason.LATE
+def _late_delivery_refund(
+    order: Order, items: list[OrderItem] | Result, now: datetime
+) -> int | Result:
+    """Refund the fee if arrival is more than 30 minutes late, never the order total."""
     if order.status not in (OrderStatus.ON_THE_WAY, OrderStatus.DELIVERED):
-        status_label = order.status.value.replace("_", " ")
-        return None, Result(
-            ok=False,
-            message=(
-                "Late refunds apply only to orders that are on the way or delivered "
-                f"(order {order.id} is {status_label})."
-            ),
-            data={"order_id": order.id, "status": order.status.value},
+        status = order.status.value
+        return _order_refusal(
+            order,
+            "Late refunds apply only to orders that are on the way or delivered "
+            f"(order {order.id} is {status.replace('_', ' ')}).",
+            status=status,
         )
+    measured_at = now
     if order.status == OrderStatus.DELIVERED:
-        window_error = _check_delivery_window(order, now)
-        if window_error is not None:
-            return None, window_error
-        delay = _to_utc(order.delivered_at) - _to_utc(order.eta)
-    else:
-        delay = now - _to_utc(order.eta)
-
-    if delay <= LATE_THRESHOLD:
-        return None, Result(
-            ok=False,
-            message=(
-                f"Order {order.id} is not more than 30 minutes past its estimated delivery time."
-            ),
-            data={"order_id": order.id},
+        if refusal := _check_delivery_window(order, now):
+            return refusal
+        measured_at = _to_utc(order.delivered_at)
+    if measured_at - _to_utc(order.eta) <= LATE_THRESHOLD:
+        return _order_refusal(
+            order, f"Order {order.id} is not more than 30 minutes past its estimated delivery time."
         )
-
-    _, error = _validate_item_ids(item_ids, order, required=False)
-    if error is not None:
-        return None, Result(ok=False, message=error, data={"order_id": order.id})
-
+    if isinstance(items, Result):
+        return items
     if order.delivery_fee <= 0:
-        return None, Result(
-            ok=False,
-            message=(
-                f"Order {order.id} had a Rs 0 delivery fee, so there is no delivery fee to refund."
-            ),
-            data={"order_id": order.id, "delivery_fee": 0},
+        return _order_refusal(
+            order,
+            f"Order {order.id} had a Rs 0 delivery fee, so there is no delivery fee to refund.",
+            delivery_fee=0,
         )
-    return order.delivery_fee, None
+    return order.delivery_fee
+
+
+def _food_refund(
+    order: Order, reason: RefundReason, items: list[OrderItem] | Result, now: datetime
+) -> int | Result:
+    """Cold food has a flat rate; missing, wrong or damaged items use line totals."""
+    if order.status != OrderStatus.DELIVERED:
+        status = order.status.value
+        issue = "cold food" if reason == RefundReason.COLD else f"{reason.value} items"
+        return _order_refusal(
+            order,
+            f"Refunds for {issue} require a delivered order "
+            f"(order {order.id} is {status.replace('_', ' ')}).",
+            status=status,
+        )
+    if refusal := _check_delivery_window(order, now):
+        return refusal
+    if isinstance(items, Result):
+        return items
+    if reason == RefundReason.COLD:
+        return COLD_FOOD_REFUND_AMOUNT
+    if not items:
+        return _order_refusal(order, "Please select at least one item for this refund reason.")
+    amount = sum(item.price * item.qty for item in items)
+    if amount <= 0:
+        return _order_refusal(
+            order, f"The selected items on order {order.id} have no refundable value."
+        )
+    return amount
 
 
 @dataclass
@@ -230,7 +187,7 @@ def _evaluate_refund(
     *,
     order: Order,
     reason: RefundReason,
-    item_ids: list[int] | None,
+    items: list[OrderItem] | Result,
     now: datetime,
 ) -> RefundEvaluation:
     """Read-only rules shared by chat and guided confirmation."""
@@ -251,9 +208,12 @@ def _evaluate_refund(
             f"Our team needs to investigate order {order.id} reported as never arrived.",
             handoff_kind="not_arrived",
         )
-    amount, refusal = _compute_refund_amount(order, reason, item_ids, now)
-    if refusal is not None or amount is None:
-        return RefundEvaluation("ineligible", refusal.message, refusal=refusal)
+    if reason == RefundReason.LATE:
+        amount = _late_delivery_refund(order, items, now)
+    else:
+        amount = _food_refund(order, reason, items, now)
+    if isinstance(amount, Result):
+        return RefundEvaluation("ineligible", amount.message, refusal=amount)
     status = RefundStatus.APPROVED if amount <= AUTO_APPROVAL_LIMIT else RefundStatus.PENDING
     message = (
         f"Refund of Rs {amount} is eligible for automatic approval."
@@ -275,13 +235,7 @@ def _execute_refund(
     if evaluation.outcome == "ineligible":
         return evaluation.refusal
     if evaluation.handoff_kind == "duplicate":
-        return _duplicate_handoff(
-            db,
-            customer_id=order.customer_id,
-            order_id=order.id,
-            reason=reason,
-            existing_refund=evaluation.existing_refund,
-        )
+        return _duplicate_handoff(db, order, reason, evaluation.existing_refund)
     if evaluation.handoff_kind == "not_arrived":
         ticket = create_ticket(
             customer_id=order.customer_id,
@@ -358,20 +312,15 @@ def request_refund(
                 message=f"Unsupported refund reason: {reason}.",
                 data={"order_id": order.id},
             )
-        evaluation = _evaluate_refund(db, order=order, reason=reason, item_ids=item_ids, now=now)
+        items = _select_order_items(order, item_ids)
+        evaluation = _evaluate_refund(db, order=order, reason=reason, items=items, now=now)
         try:
             return _execute_refund(db, order=order, reason=reason, evaluation=evaluation, now=now)
         except IntegrityError:
             existing = db.scalar(select(Refund).where(Refund.order_id == order.id))
             if existing is None:
                 raise
-            return _duplicate_handoff(
-                db,
-                customer_id=customer_id,
-                order_id=order.id,
-                reason=reason,
-                existing_refund=existing,
-            )
+            return _duplicate_handoff(db, order, reason, existing)
 
 
 def review_refund(refund_id: int, decision: str, *, session: Session | None = None) -> Result:

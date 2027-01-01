@@ -1371,3 +1371,160 @@ def test_postgres_concurrent_confirmations_execute_pending_action_only_once(
     assert executed[0].actions[0].result.ok is True
     assert session.scalar(select(func.count()).select_from(Ticket)) == 0
     assert _conversation_messages(session, 1, conv_id)[-1].meta_json["pending_action"] is None
+
+
+def test_refund_status_uses_recorded_inr_amounts_and_not_model_payout_promises(session):
+    from app.services.showcase import create_fixtures
+
+    customer = Customer(name="Showcase refund checks")
+    session.add(customer)
+    session.flush()
+    orders = create_fixtures(session, customer.id)
+    bad_reply = "$999 was paid and $450 will be processed to your original payment method shortly."
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {"kind": "refund"})),
+            _assistant(bad_reply),
+        ]
+    )
+    answer = run_agent(
+        customer.id,
+        "refund-showcase",
+        "What is the status of my refunds?",
+        session=session,
+        llm=llm,
+    )
+    assert "| Refund | Order | Amount | Status |\n| --- | --- | ---: | --- |" in answer.reply
+    assert f"| #{orders['Demo · Bowl Kitchen']} | ₹180 | approved |" in answer.reply
+    assert f"| #{orders['Demo · Dumpling Club']} | ₹450 | pending team review |" in answer.reply
+    assert "No money is transferred." in answer.reply
+    assert "$" not in answer.reply and "processed" not in answer.reply and "999" not in answer.reply
+    assert _last_tool_payload(llm)["data"]["currency"] == "INR"
+    assert (
+        _conversation_messages(session, customer.id, "refund-showcase")[-1].content == answer.reply
+    )
+    assert answer.actions == []
+
+
+def test_refund_status_empty_and_missing_are_not_a_payout(session):
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {"kind": "refund"})),
+            _assistant("We approved $450."),
+        ]
+    )
+    assert run_agent(1, "empty", "Any refunds?", session=session, llm=llm).reply == (
+        "No matching refund records."
+    )
+    refund = refunds_service.request_refund(1, 1004, "cold", session=session)
+    llm = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call(
+                    "get_request", {"kind": "refund", "request_id": refund.data["refund_id"]}
+                ),
+            ),
+            _assistant("Your refund was approved and will be credited soon."),
+        ]
+    )
+    assert (
+        run_agent(2, "absent", "Check my refund", session=session, llm=llm).reply
+        == "Request not found."
+    )
+
+
+def test_refund_detail_preserves_recorded_decision_and_history(session):
+    from app.models import OrderItem
+
+    item_id = session.scalar(
+        select(OrderItem.id).where(OrderItem.order_id == 1004, OrderItem.price == 450)
+    )
+    refund = refunds_service.request_refund(1, 1004, "wrong", [item_id], session=session)
+    refund_id = refund.data["refund_id"]
+    refunds_service.review_refund(refund_id, "rejected", session=session)
+    llm = FakeLLM(
+        [
+            _assistant(
+                None, _tool_call("get_request", {"kind": "refund", "request_id": refund_id})
+            ),
+            _assistant("Your $450 has been paid."),
+        ]
+    )
+    answer = run_agent(1, "rejected", "What happened to my refund?", session=session, llm=llm)
+    assert f"Refund #{refund_id} for order #1004: **₹450**, rejected." in answer.reply
+    assert "created (pending)" in answer.reply and "reviewed (rejected)" in answer.reply
+    assert "Reason: wrong." in answer.reply
+    assert "paid" not in answer.reply and answer.actions == []
+
+
+def test_mixed_ticket_and_refund_lookups_keep_public_reply_context(session):
+    ticket = tickets_service.create_ticket(1, "Where is the courier?", session=session)
+    refund = refunds_service.request_refund(1, 1004, "cold", session=session)
+    tickets_service.add_staff_reply(
+        ticket.id, "The courier has the new directions.", session=session
+    )
+    expected = (
+        "Support gave your courier the new directions. Your simulated ₹50 refund is approved."
+    )
+    llm = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call("get_request", {"kind": "ticket", "request_id": ticket.id}, "ticket"),
+                _tool_call(
+                    "get_request",
+                    {"kind": "refund", "request_id": refund.data["refund_id"]},
+                    "refund",
+                ),
+            ),
+            _assistant(expected),
+        ]
+    )
+    result = run_agent(
+        1, "mixed", "What did support say, and what is my refund status?", session=session, llm=llm
+    )
+    assert result.reply == expected and result.actions == []
+
+
+def test_refund_chip_survives_an_unfiltered_page(session):
+    tickets_service.create_ticket(1, "Open ticket", session=session)
+    refunds_service.request_refund(1, 1004, "cold", session=session)
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {})),
+            _assistant("Your $50 arrived in your bank."),
+        ]
+    )
+    result = run_agent(1, "chip", "What is the status of my refunds?", session=session, llm=llm)
+    assert "₹50" in result.reply and "No money is transferred" in result.reply
+    assert "$" not in result.reply and "Ticket #" in result.reply
+
+
+def test_refund_lookup_does_not_replace_policy_or_failed_ticket_explanations(session, monkeypatch):
+    _install_stubs(monkeypatch)
+    expected = "That ticket wasn't found. Check the ticket number in Refunds & tickets."
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("get_request", {"kind": "ticket", "request_id": 999})),
+            _assistant(expected),
+        ]
+    )
+    result = run_agent(1, "missing-ticket", "Where is that ticket?", session=session, llm=llm)
+    assert result.reply == expected
+    expected = "Your refund record is simulated. The policy lists a flat Rs 50 for cold food."
+    llm = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {"kind": "refund"})),
+            _assistant(None, _tool_call("search_docs", {"query": "cold food"})),
+            _assistant(expected),
+        ]
+    )
+    result = run_agent(
+        1,
+        "policy-mixed",
+        "Show my refunds and explain the cold food policy.",
+        session=session,
+        llm=llm,
+    )
+    assert result.reply == expected and result.sources and not result.actions

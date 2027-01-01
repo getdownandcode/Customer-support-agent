@@ -269,7 +269,7 @@ def _dispatch_tool(
             Result(
                 ok=True,
                 message=f"Found {len(serialized)} orders.",
-                data={"orders": serialized},
+                data={"orders": serialized, "currency": "INR"},
             ),
             [],
         )
@@ -282,7 +282,7 @@ def _dispatch_tool(
             Result(
                 ok=True,
                 message=f"Loaded order {order_data['id']}.",
-                data={"order": order_data},
+                data={"order": order_data, "currency": "INR"},
             ),
             [],
         )
@@ -297,9 +297,10 @@ def _dispatch_tool(
             limit=validated_args.limit,
             session=session,
         )
-        return Result(
-            ok=True, message="Loaded request page.", data=page.model_dump(mode="json")
-        ), []
+        data = page.model_dump(mode="json")
+        if validated_args.kind == "refund" or any(record.kind == "refund" for record in page.items):
+            data.update(currency="INR", simulated_refunds=True)
+        return Result(ok=True, message="Loaded request page.", data=data), []
 
     if tool_name == "get_request":
         assert isinstance(validated_args, GetRequestArgs)
@@ -311,6 +312,8 @@ def _dispatch_tool(
         for key, records in (("events", detail.events), ("replies", detail.replies)):
             data[key] = [entry.model_dump(mode="json") for entry in records[-3:]]
             data[f"earlier_{key}_omitted"] = max(0, len(records) - 3)
+        if detail.kind == "refund":
+            data.update(currency="INR", simulated_refunds=True)
         return Result(ok=True, message="Loaded request.", data=data), []
 
     if tool_name == "cancel_order":
@@ -396,9 +399,11 @@ def execute_tool(
                 origin_message_id=origin_message_id,
             )
     except requests_service.RequestNotFoundError:
-        return Result(
-            ok=False, message="Request not found.", data={"error": "request_not_found"}
-        ), []
+        # The requested kind is known even when the record is absent or belongs to someone else.
+        data = {"error": "request_not_found"}
+        if isinstance(validated_args, GetRequestArgs) and validated_args.kind == "refund":
+            data["simulated_refunds"] = True
+        return Result(ok=False, message="Request not found.", data=data), []
     except requests_service.InvalidCursorError:
         return Result(
             ok=False, message="Invalid request cursor.", data={"error": "invalid_cursor"}

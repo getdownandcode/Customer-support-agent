@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.llm import LLMClient, OpenAICompatibleClient
 from app.agent.prompt import build_pending_cleared_note, format_history_messages
+from app.agent.refund_status import refund_status_reply
 from app.agent.tools import (
     ACTION_RESULT_TOOLS,
     FATAL_DB_ERRORS,
@@ -577,6 +578,7 @@ def run_agent(
         attempted_calls = 0
         exhausted = False
         request_lookups_only = True
+        request_read_results: list[Result] = []
         reply = ""
         llm_client = llm if llm is not None else OpenAICompatibleClient()
 
@@ -588,9 +590,10 @@ def run_agent(
                 raise ValueError("LLM assistant tool_calls must be a list.")
 
             if not raw_tool_calls:
-                reply = _finalize_reply(
-                    assistant_response.get("content"), actions, proposed_pending
-                )
+                content = assistant_response.get("content")
+                if request_lookups_only:
+                    content = refund_status_reply(request_read_results, content) or content
+                reply = _finalize_reply(content, actions, proposed_pending)
                 break
 
             normalized_calls = [
@@ -633,6 +636,8 @@ def run_agent(
                     conversation_id=cleaned_conversation,
                     origin_message_id=user_msg.id,
                 )
+                if request_lookups_only:
+                    request_read_results.append(result)
                 if new_sources:
                     sources = _merge_sources(sources, new_sources)
                 if action is not None:

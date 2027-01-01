@@ -25,6 +25,8 @@ npm --prefix web run build
 npm --prefix web test
 npx --prefix web playwright install chromium
 npm --prefix web run test:layout
+# After uv sync --locked --group dev:
+node web/tests/live-workflows.mjs
 ```
 
 Use `npm --prefix web run dev` for local React iteration against a FastAPI server

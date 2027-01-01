@@ -11,15 +11,15 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import session_scope
 from app.models import Order, RefundProposal, utc_now
-from app.schemas import RefundReason
+from app.schemas import RefundReason, Result
 from app.services.auth import hash_token
 from app.services.orders import OrderNotFoundError, _get_owned_order, _is_valid_id
 from app.services.refunds import (
     RefundEvaluation,
     _evaluate_refund,
     _execute_refund,
+    _select_order_items,
     _to_utc,
-    _validate_item_ids,
 )
 
 
@@ -40,12 +40,14 @@ def _snapshot(order: Order, item_ids: list[int]) -> dict:
     }
 
 
-def _guided_evaluation(db, order, reason, item_ids, now):
-    # Guided requests validate even optional item IDs before offering a handoff.
-    _, error = _validate_item_ids(item_ids, order, required=False)
-    if error:
-        return RefundEvaluation("ineligible", error)
-    return _evaluate_refund(db, order=order, reason=reason, item_ids=item_ids, now=now)
+def _guided_evaluation(
+    db: Session, order: Order, reason: RefundReason, item_ids: list[int], now: datetime
+) -> tuple[list[int], RefundEvaluation]:
+    # Unlike chat, guided requests reject foreign item IDs even for a support handoff.
+    items = _select_order_items(order, item_ids)
+    if isinstance(items, Result):
+        return [], RefundEvaluation("ineligible", items.message, refusal=items)
+    return item_ids, _evaluate_refund(db, order=order, reason=reason, items=items, now=now)
 
 
 def create_refund_preview(
@@ -74,13 +76,7 @@ def create_refund_preview(
             if isinstance(raw, (list, tuple)) and all(_is_valid_id(value) for value in raw)
             else raw
         )
-        _, error = _validate_item_ids(normalized, order, required=False)
-        ids = normalized if error is None else []
-        evaluation = (
-            RefundEvaluation("ineligible", error)
-            if error
-            else _guided_evaluation(db, order, reason, ids, reference)
-        )
+        ids, evaluation = _guided_evaluation(db, order, reason, normalized, reference)
         preview = {
             "order_id": order.id,
             "reason": reason.value,
@@ -115,6 +111,20 @@ def create_refund_preview(
         return preview
 
 
+def _mark_stale(db: Session, proposal: RefundProposal) -> tuple[int, dict]:
+    proposal.status = "stale"
+    db.flush()
+    return 409, {"detail": "Refund proposal changed. Check eligibility again."}
+
+
+def _confirmed(proposal: RefundProposal, *, replayed: bool) -> tuple[int, dict]:
+    return 200, {
+        "proposal_status": "consumed",
+        "replayed": replayed,
+        "result": proposal.result_json,
+    }
+
+
 def confirm_refund_proposal(
     customer_id: int,
     proposal_token: str,
@@ -144,11 +154,7 @@ def confirm_refund_proposal(
             locked = locked.with_for_update()
         proposal = db.scalar(locked)
         if proposal.status == "consumed":
-            return 200, {
-                "proposal_status": "consumed",
-                "replayed": True,
-                "result": proposal.result_json,
-            }
+            return _confirmed(proposal, replayed=True)
         if proposal.status == "stale":
             return 409, {"detail": "Refund proposal changed. Check eligibility again."}
         # Read the clock after acquiring locks: lock waits must not extend the lifetime/window.
@@ -158,14 +164,12 @@ def confirm_refund_proposal(
             db.flush()
             return 410, {"detail": "Refund proposal expired. Check eligibility again."}
         reason = RefundReason(proposal.reason)
-        evaluation = _guided_evaluation(db, order, reason, proposal.item_ids_json, reference)
+        _, evaluation = _guided_evaluation(db, order, reason, proposal.item_ids_json, reference)
         if (
             evaluation.signature() != proposal.evaluation_json
             or _snapshot(order, proposal.item_ids_json) != proposal.order_snapshot_json
         ):
-            proposal.status = "stale"
-            db.flush()
-            return 409, {"detail": "Refund proposal changed. Check eligibility again."}
+            return _mark_stale(db, proposal)
         try:
             with db.begin_nested():
                 result = _execute_refund(
@@ -176,9 +180,7 @@ def confirm_refund_proposal(
                     now=reference,
                 )
         except IntegrityError:
-            proposal.status = "stale"
-            db.flush()
-            return 409, {"detail": "Refund proposal changed. Check eligibility again."}
+            return _mark_stale(db, proposal)
         # Retire competing proposals, including handoffs that do not change the order.
         db.execute(
             update(RefundProposal)
@@ -196,8 +198,4 @@ def confirm_refund_proposal(
         proposal.result_ticket_id = result.data.get("ticket_id")
         proposal.result_json = result.model_dump(mode="json")
         db.flush()
-        return 200, {
-            "proposal_status": "consumed",
-            "replayed": False,
-            "result": proposal.result_json,
-        }
+        return _confirmed(proposal, replayed=False)

@@ -119,6 +119,60 @@ def test_failure_rolls_back_every_showcase_record(session, monkeypatch):
     assert session.scalar(select(func.count()).select_from(Order)) == 6
 
 
+def _check_request_details(client, headers=None):
+    headers = headers or {}
+    res = client.get("/api/requests", headers=headers)
+    assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+    rows = res.json()["items"]
+    assert {(row["kind"], row["status"]) for row in rows} == {
+        ("ticket", "open"),
+        ("ticket", "closed"),
+        ("refund", "pending"),
+        ("refund", "approved"),
+    }
+    for row in rows:
+        detail = client.get(f"/api/requests/{row['kind']}/{row['id']}", headers=headers)
+        assert detail.status_code == 200 and detail.headers["cache-control"] == "no-store"
+        body = detail.json()
+        assert {key: body[key] for key in row} == row
+        assert body["legacy_history"] is False
+        assert [event["kind"] for event in body["events"]] == (
+            ["created", "closed"] if row["status"] == "closed" else ["created"]
+        )
+        assert all(event["created_at"].endswith("Z") for event in body["events"])
+        assert len(body["replies"]) == (1 if row["kind"] == "ticket" else 0)
+        for reply in body["replies"]:
+            assert set(reply) == {"id", "author_type", "body", "created_at"}
+            assert reply["author_type"] == "staff"
+            assert reply["body"].startswith("Demo support:")
+    return rows
+
+
+def test_local_demo_showcase_request_detail_contract(monkeypatch, engine):
+    monkeypatch.setenv("LOCAL_DEMO_MODE", "1")
+    get_settings.cache_clear()
+    monkeypatch.setattr(main, "get_engine", lambda: engine)
+
+    # The actual local presentation starts with a fictional empty Customer 1.
+    with Session(engine) as db, db.begin():
+        db.add(Customer(id=1, name="Demo customer"))
+        db.flush()
+        service.create_fixtures(db, 1)
+
+    def dependency():
+        with Session(engine) as db, db.begin():
+            yield db
+
+    app = main.create_app()
+    app.dependency_overrides[get_session] = dependency
+    with TestClient(app) as client:
+        me = client.get("/api/auth/me").json()
+        assert me["authenticated"] and me["local_demo"]
+        # In local demo mode the customer surface shares a staff-capable session.
+        assert me["role"] == "staff" and me["csrf_token"] is None
+        _check_request_details(client)
+
+
 def test_signed_in_showcase_requires_opt_in_is_scoped_and_never_resets(
     monkeypatch, engine, session
 ):
@@ -174,6 +228,7 @@ def test_signed_in_showcase_requires_opt_in_is_scoped_and_never_resets(
         mine = client.get("/api/orders", headers=headers).json()
         assert len(mine) == 5
         assert all(row["restaurant"].startswith("Demo · ") for row in mine)
+        demo_requests = _check_request_details(client, headers)
         with db_scope() as db:
             assert (
                 db.scalar(select(func.count()).select_from(Order).where(Order.customer_id == 1))
@@ -215,6 +270,10 @@ def test_signed_in_showcase_requires_opt_in_is_scoped_and_never_resets(
         assert blocked.status_code == 409 and blocked.headers["cache-control"] == "no-store"
         assert client.get("/api/orders", headers=headers).status_code == 401
         assert client.get("/api/orders", headers={"x-csrf-token": auth_b.csrf_token}).json() == []
+        for row in demo_requests:
+            path = f"/api/requests/{row['kind']}/{row['id']}"
+            assert client.get(path, headers=headers).status_code == 401
+            assert client.get(path, headers={"x-csrf-token": auth_b.csrf_token}).status_code == 404
 
         # Even when explicitly enabled, local-only demo mode is not an authenticated account.
         monkeypatch.setenv("VERCEL", "0")

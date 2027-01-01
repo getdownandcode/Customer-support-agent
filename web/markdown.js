@@ -341,6 +341,44 @@ function parseListBlock(lines, startIndex, baseIndent, ordered, depth = 0) {
   };
 }
 
+// A table's separators are unescaped pipes; the outside pipes are optional.
+// Remove only the pipe's escape, including within code spans.
+function splitPipeRow(line) {
+  const text = line.trim();
+  const cells = [''];
+  let lastSeparator = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\\' && text[i + 1] === '|') {
+      cells[cells.length - 1] += '|';
+      i += 1;
+    } else if (text[i] === '\\' && text[i + 1] === '\\') {
+      cells[cells.length - 1] += '\\\\';
+      i += 1;
+    } else if (text[i] === '|') {
+      cells.push('');
+      lastSeparator = i;
+    } else {
+      cells[cells.length - 1] += text[i];
+    }
+  }
+  if (lastSeparator < 0) return null;
+  if (text.startsWith('|')) cells.shift();
+  if (lastSeparator === text.length - 1) cells.pop();
+  return cells.map(cell => cell.trim());
+}
+
+function tableHeader(lines, index) {
+  const marker = lines[index + 1];
+  if (!marker?.includes('|') || /[^\s:|-]/.test(marker)) return null;
+  const rules = splitPipeRow(marker);
+  if (!rules?.length || !rules.every(rule => /^:?-{3,}:?$/.test(rule))) return null;
+  const headers = splitPipeRow(lines[index]);
+  if (headers?.length !== rules.length || !headers.some(Boolean)) return null;
+  const aligns = rules.map(rule => rule.endsWith(':') ?
+    (rule.startsWith(':') ? 'center' : 'right') : 'left');
+  return { type: 'table', headers, aligns, rows: [] };
+}
+
 function parseBlocks(source) {
   const normalized = source.replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
@@ -395,6 +433,23 @@ function parseBlocks(source) {
       continue;
     }
 
+    const table = tableHeader(lines, i);
+    if (table) {
+      i += 2;
+      while (i < lines.length) {
+        if (!lines[i].trim() || tableHeader(lines, i) ||
+            HEADING_PATTERN.test(lines[i]) || FENCE_OPEN_PATTERN.test(lines[i].trimStart()) ||
+            matchListItem(lines[i])) break;
+        const row = splitPipeRow(lines[i]);
+        // Never silently drop a malformed row or invent a missing value.
+        if (row?.length !== table.headers.length) break;
+        table.rows.push(row);
+        i += 1;
+      }
+      blocks.push(table);
+      continue;
+    }
+
     // Paragraph (consumes lines until blank line or another block starter).
     const paraLines = [];
     while (i < lines.length) {
@@ -404,7 +459,7 @@ function parseBlocks(source) {
         paraLines.length > 0 &&
         (FENCE_OPEN_PATTERN.test(current.trimStart()) ||
           HEADING_PATTERN.test(current) ||
-          matchListItem(current))
+          matchListItem(current) || tableHeader(lines, i))
       ) {
         break;
       }
@@ -439,6 +494,30 @@ function renderListNode(doc, block) {
   return listEl;
 }
 
+function renderTableNode(doc, block) {
+  const scroll = createEl(doc, 'div', {
+    className: 'md-table-scroll',
+    attrs: { role: 'region', 'aria-label': 'Scrollable table', tabindex: '0' },
+  });
+  const table = createEl(doc, 'table', { className: 'md-table' });
+  function renderRow(values, heading) {
+    const tr = createEl(doc, 'tr');
+    for (const [index, value] of values.entries()) {
+      const cell = createEl(doc, heading ? 'th' : 'td', {
+        className: 'md-table--' + block.aligns[index],
+        attrs: heading ? { scope: 'col' } : undefined,
+      });
+      renderInlineInto(doc, cell, value);
+      tr.appendChild(cell);
+    }
+    return tr;
+  }
+  table.appendChild(createEl(doc, 'thead', {}, [renderRow(block.headers, true)]));
+  table.appendChild(createEl(doc, 'tbody', {}, block.rows.map(row => renderRow(row, false))));
+  scroll.appendChild(table);
+  return scroll;
+}
+
 function headingTagForLevel(level) {
   // Keep headings nested cleanly under the page h1/h2 structure.
   const clamped = Math.min(Math.max(level, 1), 4);
@@ -464,6 +543,8 @@ export function renderMarkdown(doc, source, { className = 'md' } = {}) {
       container.appendChild(heading);
     } else if (block.type === 'list') {
       container.appendChild(renderListNode(doc, block));
+    } else if (block.type === 'table') {
+      container.appendChild(renderTableNode(doc, block));
     } else {
       const p = createEl(doc, 'p', { className: 'md-paragraph' });
       for (let idx = 0; idx < block.lines.length; idx += 1) {

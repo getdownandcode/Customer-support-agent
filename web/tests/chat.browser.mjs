@@ -138,3 +138,49 @@ test('short desktop preserves a reachable composer without dropping the conversa
     assert.ok(await page.locator('#chat-content').evaluate(el => el.clientHeight >= 100));
   });
 });
+
+test('compiled chat: refund tables remain semantic and scroll locally on narrow screens', async () => {
+  const reply = [
+    'Here are your recent refunds:',
+    '',
+    '| Refund | Order | Reason | Amount | Status |',
+    '| --- | --- | --- | ---: | --- |',
+    '| **#401** | #1004 | Cold food | Rs 50 | Approved |',
+    '| #402 | #1005 | Missing \\| damaged item | Rs 120 | Pending review |',
+    '| #403 | #1006 | <span>Literal text</span> | Rs 80 | Rejected |',
+  ].join('\n');
+  const stream = route => route.fulfill({contentType:'text/event-stream; charset=utf-8',
+    body:'event: result\ndata: '+JSON.stringify({reply,sources:[],actions:[]})+'\n\n'});
+  await visit({stream}, async page => {
+    await page.setViewportSize({width:1280,height:800});
+    await page.locator('#chat-input').fill('List my refunds');
+    await page.locator('#chat-send').click();
+    const region = page.getByRole('region',{name:'Scrollable table'});
+    const table = region.getByRole('table');
+    await table.waitFor();
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(),
+      ['Refund','Order','Reason','Amount','Status']);
+    assert.equal(await table.getByRole('cell').count(),15);
+    assert.equal(await table.locator('span').count(),0);
+    assert.match(await table.textContent(), /Missing \| damaged item/);
+    assert.equal(await table.getByText('Rs 120').evaluate(el=>getComputedStyle(el).textAlign),'right');
+    if (process.env.QB_MARKDOWN_SCREENSHOT) await page.screenshot({path:process.env.QB_MARKDOWN_SCREENSHOT+'-desktop.png'});
+    for (const width of [320, 390, 768]) {
+      await page.setViewportSize({width,height:850});
+      const sizes = await region.evaluate(el => ({
+        scroll:el.scrollWidth,area:el.clientWidth,
+        document:document.documentElement.scrollWidth,viewport:window.innerWidth,
+      }));
+      assert.equal(sizes.document,sizes.viewport,'table must not widen the page');
+      assert.ok(sizes.area <= sizes.viewport);
+      if (width <= 390) {
+        assert.ok(sizes.scroll > sizes.area,'wide table has local horizontal scrolling');
+        await region.focus();
+        await region.press('ArrowRight');
+        await page.waitForFunction(()=>document.querySelector('.md-table-scroll').scrollLeft>0);
+        await region.evaluate(el=>{el.scrollLeft=0;});
+        if (process.env.QB_MARKDOWN_SCREENSHOT) await page.screenshot({path:process.env.QB_MARKDOWN_SCREENSHOT+'-'+width+'.png'});
+      }
+    }
+  });
+});

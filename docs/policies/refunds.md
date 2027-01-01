@@ -13,4 +13,4 @@ Report problems within 24 hours of delivery.
 Refunds up to Rs 300 are approved instantly. Larger ones are checked by our team. Only one refund is allowed per order; further requests go to our team.
 
 ## Refund timing
-Approved refunds reach your original payment method in 5 to 7 working days.
+QuickBite simulates refunds. No money is sent to your bank or original payment method. The example policy for a real payment is 5 to 7 working days after approval; it is not a payout estimate for a demo refund.

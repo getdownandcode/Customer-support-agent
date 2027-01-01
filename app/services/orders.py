@@ -85,22 +85,14 @@ def cancel_order(customer_id: int, order_id: int, *, session: Session | None = N
         if order is None:
             return Result(ok=False, message="Order not found.", data={})
 
-        if order.status == OrderStatus.CANCELLED:
-            return Result(
-                ok=False,
-                message=f"Order {order.id} is already cancelled.",
-                data={"order_id": order.id, "status": order.status.value},
-            )
-
         if order.status != OrderStatus.PLACED:
-            status_label = order.status.value.replace("_", " ")
-            return Result(
-                ok=False,
-                message=(
-                    f"Order {order.id} cannot be cancelled because it is already {status_label}."
-                ),
-                data={"order_id": order.id, "status": order.status.value},
-            )
+            status = order.status.value
+            if order.status == OrderStatus.CANCELLED:
+                message = f"Order {order.id} is already cancelled."
+            else:
+                label = status.replace("_", " ")
+                message = f"Order {order.id} cannot be cancelled because it is already {label}."
+            return Result(ok=False, message=message, data={"order_id": order.id, "status": status})
 
         existing_refund = db.scalar(select(Refund).where(Refund.order_id == order.id))
         if existing_refund is not None:

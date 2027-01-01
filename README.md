@@ -145,6 +145,7 @@ QUICKBITE_TEST_DATABASE_URL=postgresql+psycopg://quickbite:quickbite@localhost:5
 npm --prefix web test
 npx --prefix web playwright install chromium
 npm --prefix web run test:layout
+node web/tests/live-workflows.mjs
 uv run ruff check .
 uv run ruff format --check .
 ```
