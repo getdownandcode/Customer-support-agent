@@ -49,4 +49,16 @@ events. Times are stored in UTC and displayed in the customer's local time.
 Closed tickets are labeled **Resolved**. Existing records have limited history;
 unknown earlier review/closure times are never invented. Refunds are simulated
 records and do not confirm a bank payment. Staff notes never appear in these views.
-Staff inbox/replies/close/reopen controls remain QB-004.
+Ticket details also show public replies from the support team and let the customer
+reply on their own ticket.
+
+## Human support inbox (QB-004)
+
+Staff have an inbox with status and assignment filters, a thread view with the
+originating conversation and order context, atomic claim/assignment, public
+replies, private notes, resolve/reopen and an optional clearly labeled
+AI-generated summary. Legacy tickets show that their original conversation is
+unavailable. Only staff can assign, note, resolve or reopen; customers can read and
+reply only to their own threads and never receive private notes. Summary outages
+leave the inbox usable, and staff messages or generated summaries never authorize
+refunds or count as customer confirmation.

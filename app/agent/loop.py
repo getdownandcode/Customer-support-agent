@@ -258,6 +258,9 @@ def _create_exhaustion_ticket(
     user_message: str,
     max_calls: int,
     session: Session,
+    *,
+    conversation_id: str | None = None,
+    origin_message_id: int | None = None,
 ) -> tuple[Action, str]:
     snippet = user_message.strip().replace("\n", " ")[:180]
     summary = f"Support loop reached {max_calls}-tool limit while handling: {snippet}"
@@ -266,6 +269,18 @@ def _create_exhaustion_ticket(
             ticket = tickets_service.create_ticket(
                 customer_id, summary, order_id=None, session=session
             )
+            if (
+                conversation_id is not None
+                and origin_message_id is not None
+                and isinstance(ticket.id, int)
+            ):
+                tickets_service.link_ticket_origin(
+                    ticket.id,
+                    customer_id,
+                    conversation_id,
+                    origin_message_id,
+                    session=session,
+                )
             ticket_data = TicketOut.model_validate(ticket).model_dump(mode="json")
     except FATAL_DB_ERRORS:
         raise
@@ -373,6 +388,8 @@ def _process_tool_call(
     customer_id: int,
     session: Session,
     proposed_pending: tuple[str, dict[str, Any]] | None,
+    conversation_id: str | None = None,
+    origin_message_id: int | None = None,
 ) -> tuple[Result, list[Source], Action | None, tuple[str, dict[str, Any]] | None]:
     if not isinstance(call, dict):
         return (
@@ -451,7 +468,12 @@ def _process_tool_call(
         )
 
     result, new_sources = execute_tool(
-        tool_name, validated_args, customer_id=customer_id, session=session
+        tool_name,
+        validated_args,
+        customer_id=customer_id,
+        session=session,
+        conversation_id=conversation_id,
+        origin_message_id=origin_message_id,
     )
     action = Action(tool=tool_name, result=result) if tool_name in ACTION_RESULT_TOOLS else None
     return result, new_sources, action, proposed_pending
@@ -505,7 +527,12 @@ def run_agent(
                 )
                 if validated is not None and validation_err is None:
                     result, _ = execute_tool(
-                        active_pending.tool, validated, customer_id=customer_id, session=db
+                        active_pending.tool,
+                        validated,
+                        customer_id=customer_id,
+                        session=db,
+                        conversation_id=cleaned_conversation,
+                        origin_message_id=user_msg.id,
                     )
                     action = Action(tool=active_pending.tool, result=result)
                     _persist_assistant_message(
@@ -598,6 +625,8 @@ def run_agent(
                     customer_id=customer_id,
                     session=db,
                     proposed_pending=proposed_pending,
+                    conversation_id=cleaned_conversation,
+                    origin_message_id=user_msg.id,
                 )
                 if new_sources:
                     sources = _merge_sources(sources, new_sources)
@@ -614,7 +643,12 @@ def run_agent(
             if exhausted:
                 proposed_pending = None
                 ticket_action, reply = _create_exhaustion_ticket(
-                    customer_id, cleaned_message, max_calls, db
+                    customer_id,
+                    cleaned_message,
+                    max_calls,
+                    db,
+                    conversation_id=cleaned_conversation,
+                    origin_message_id=user_msg.id,
                 )
                 actions.append(ticket_action)
                 break

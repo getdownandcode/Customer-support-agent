@@ -31,10 +31,10 @@
     <main id="main" class="admin-workspace">
       <div class="admin-header">
         <div class="workspace-header">
-          <h1>Refund review</h1>
+          <h1>Support admin</h1>
           <p class="lead">
-            Approve or reject pending refunds and inspect open support tickets raised for
-            human follow-up.
+            Review pending refunds and work the human support inbox: claim handoffs, read the
+            original conversation, reply, add private notes and resolve or reopen tickets.
           </p>
         </div>
         <button id="refresh-lists" class="button button--quiet" type="button" disabled>Refresh lists</button>
@@ -70,8 +70,24 @@
 
         <section class="admin-column" aria-labelledby="tickets-title">
           <div class="admin-column__header">
-            <h2 id="tickets-title">Open tickets</h2>
-            <p class="admin-column__subtitle">Escalated for human follow-up</p>
+            <h2 id="tickets-title">Support inbox</h2>
+            <p class="admin-column__subtitle">Claim, reply and resolve human handoffs</p>
+          </div>
+          <div class="request-filters" aria-label="Ticket inbox filters">
+            <label for="ticket-filter-status">Status
+              <select id="ticket-filter-status" disabled>
+                <option value="open">Open</option>
+                <option value="closed">Resolved</option>
+                <option value="all">All statuses</option>
+              </select>
+            </label>
+            <label for="ticket-filter-assignment">Assignment
+              <select id="ticket-filter-assignment" disabled>
+                <option value="all">All tickets</option>
+                <option value="unassigned">Unassigned</option>
+                <option value="mine">Assigned to me</option>
+              </select>
+            </label>
           </div>
           <p id="tickets-status" class="status-line" role="status" aria-live="polite"></p>
           <div id="tickets-error" class="feedback feedback--error" role="alert" hidden>
@@ -79,8 +95,10 @@
             <button id="tickets-retry" class="button button--quiet" type="button">Try again</button>
           </div>
           <div id="tickets-list" class="admin-list" aria-busy="true"></div>
+          <button id="tickets-more" class="button button--quiet" type="button" hidden>Load more tickets</button>
         </section>
       </div>
+      <section id="ticket-detail" class="ticket-detail" aria-label="Ticket detail" hidden></section>
     </main>
 
     <footer class="site-footer">

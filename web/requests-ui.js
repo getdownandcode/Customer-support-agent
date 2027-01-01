@@ -23,6 +23,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   const more = doc.getElementById('requests-more');
   const retry = doc.getElementById('requests-retry');
   const back = doc.getElementById('requests-back');
+  const pendingReplies = new Map();
   let active = false;
   let authEpoch = 0;
   let listEpoch = 0;
@@ -170,7 +171,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       for (const event of request.events) {
         const entry = node('li');
         const eventHeader = node('div', null, {}, 'request-event-header');
-        eventHeader.appendChild(node('p', statusLabel(event.status), {}, 'request-event-status'));
+        eventHeader.appendChild(node('p', event.kind === 'reopened' ? 'Reopened' : statusLabel(event.status), {}, 'request-event-status'));
         eventHeader.appendChild(time(event.created_at));
         entry.appendChild(eventHeader);
         entry.appendChild(node('p', event.customer_message, {}, 'request-event-message'));
@@ -178,6 +179,85 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       }
       history.appendChild(timeline);
       if (!request.events.length) history.appendChild(node('p', 'No recorded events.', {}, 'muted'));
+      if (request.kind === 'ticket') {
+        card.appendChild(node('h4', 'Replies'));
+        card.appendChild(node('p', 'Private staff notes are never shown here.', {}, 'muted'));
+        if (request.replies?.length) {
+          const replies = node('ol', null, { 'aria-label': 'Ticket replies' }, 'request-timeline');
+          for (const reply of request.replies) {
+            const entry = node('li');
+            entry.appendChild(node('p',
+              reply.author_type === 'staff' ? 'Support team' : 'You',
+              {}, 'request-event-status'));
+            entry.appendChild(node('p', reply.body));
+            entry.appendChild(time(reply.created_at));
+            replies.appendChild(entry);
+          }
+          card.appendChild(replies);
+        } else {
+          card.appendChild(node('p', 'No replies yet.', {}, 'muted'));
+        }
+        const form = node('form', null, { novalidate: true }, 'request-reply');
+        const label = node('label', 'Reply to support');
+        label.setAttribute('for', `request-reply-${kind}-${id}`);
+        const input = node('textarea', null, {
+          id: `request-reply-${kind}-${id}`,
+          name: 'body',
+          rows: '2',
+          maxlength: '4000',
+          placeholder: 'Write a reply to support…',
+        });
+        const send = node('button', 'Send reply', { type: 'submit' }, 'button button--primary button--compact');
+        const replyError = node('p', null, { role: 'alert' }, 'feedback feedback--error');
+        replyError.hidden = true;
+        form.appendChild(label);
+        form.appendChild(input);
+        form.appendChild(send);
+        form.appendChild(replyError);
+        const inFlight = pendingReplies.get(id);
+        if (inFlight) {
+          input.value = inFlight.text;
+          input.disabled = true;
+          send.disabled = true;
+          inFlight.controls = { input, send, replyError };
+        }
+        form.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const text = String(input.value || '').trim();
+          if (!text || !active || epoch !== detailEpoch || sessionEpoch !== authEpoch ||
+              pendingReplies.has(id) || typeof api.replyToTicket !== 'function') return;
+          const submission = { text, controls: { input, send, replyError } };
+          pendingReplies.set(id, submission);
+          input.disabled = true;
+          send.disabled = true;
+          replyError.hidden = true;
+          try {
+            await api.replyToTicket(id, text);
+            if (!active || sessionEpoch !== authEpoch) return;
+            const currentInput = submission.controls.input;
+            if (String(currentInput.value || '').trim() === text) currentInput.value = '';
+            if (epoch !== detailEpoch) return;
+            pendingReplies.delete(id);
+            await open(kind, id, { focus: false });
+          } catch (error) {
+            if (!active || sessionEpoch !== authEpoch) return;
+            if (error instanceof ApiError && error.status === 401) {
+              if (error.sessionExpired !== false) onSessionExpired();
+              return;
+            }
+            if (selected?.kind !== kind || selected?.id !== id) return;
+            submission.controls.replyError.textContent = 'Could not send your reply. Please try again.';
+            submission.controls.replyError.hidden = false;
+          } finally {
+            if (pendingReplies.get(id) === submission) {
+              pendingReplies.delete(id);
+              submission.controls.input.disabled = false;
+              submission.controls.send.disabled = false;
+            }
+          }
+        });
+        card.appendChild(form);
+      }
       const layout = node('div', null, {}, 'request-detail-grid');
       layout.appendChild(card);
       layout.appendChild(history);
@@ -264,6 +344,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
 
   return {
     async start(hash) {
+      pendingReplies.clear();
       authEpoch += 1;
       active = true;
       filterKind.disabled = false;
@@ -275,6 +356,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     navigate,
     refresh: refreshRequests,
     clear() {
+      pendingReplies.clear();
       authEpoch += 1;
       active = false;
       listEpoch += 1;

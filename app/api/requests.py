@@ -2,8 +2,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 
-from app.api.dependencies import AuthDep, CustomerDep, SessionDep
-from app.schemas import RequestDetail, RequestKind, RequestPage, RequestStatus
+from app.api.dependencies import AuthDep, CustomerDep, SessionDep, require_csrf
+from app.schemas import (
+    CustomerReplyRequest,
+    PublicTicketReply,
+    RequestDetail,
+    RequestKind,
+    RequestPage,
+    RequestStatus,
+)
 from app.services.auth import NO_STORE_HEADERS, verify_csrf_token
 from app.services.requests import (
     InvalidCursorError,
@@ -11,6 +18,7 @@ from app.services.requests import (
     get_request,
     list_requests,
 )
+from app.services.tickets import TicketNotFoundError, add_customer_reply
 
 
 def require_tracking_session(request: Request, auth: AuthDep) -> None:
@@ -55,4 +63,19 @@ def request_detail(
     try:
         return get_request(customer_id, kind, request_id, session=session)
     except RequestNotFoundError:
+        raise HTTPException(404, "Request not found.", headers=NO_STORE_HEADERS) from None
+
+
+@router.post("/ticket/{ticket_id}/replies", dependencies=[Depends(require_csrf)])
+def reply_to_ticket(
+    ticket_id: Annotated[int, Path(gt=0, le=2_147_483_647)],
+    body: CustomerReplyRequest,
+    customer_id: CustomerDep,
+    session: SessionDep,
+    response: Response,
+) -> PublicTicketReply:
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return add_customer_reply(customer_id, ticket_id, body.body, session=session)
+    except (TicketNotFoundError, ValueError):
         raise HTTPException(404, "Request not found.", headers=NO_STORE_HEADERS) from None

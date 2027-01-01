@@ -2,6 +2,7 @@ import { ApiError, createApi } from './api.js';
 import { createAuthUi } from './auth-ui.js';
 import { createSingleFlight, submitRefundDecision } from './core.js';
 import { createEl, replaceChildren } from './dom.js';
+import { createInboxUi } from './inbox-ui.js';
 import {
   authErrorCopy,
   formatDateTime,
@@ -29,11 +30,25 @@ const ticketsList = document.getElementById('tickets-list');
 const ticketsStatus = document.getElementById('tickets-status');
 const ticketsError = document.getElementById('tickets-error');
 const ticketsErrorMessage = document.getElementById('tickets-error-message');
+const ticketsMore = document.getElementById('tickets-more');
+let ticketCursor = null;
 const ticketsRetry = document.getElementById('tickets-retry');
+const ticketFilterStatus = document.getElementById('ticket-filter-status');
+const ticketFilterAssignment = document.getElementById('ticket-filter-assignment');
 
 const refreshLists = document.getElementById('refresh-lists');
 const feedback = document.getElementById('admin-feedback');
 const adminError = document.getElementById('admin-error');
+
+const inboxUi = createInboxUi(document, {
+  api,
+  onSessionExpired: () => { handleSessionExpired(); },
+  onSuccess: (message) => {
+    if (message) showSuccess(message);
+  },
+  onError: (message) => { showAdminError(message); },
+  onReload: () => { void loadTickets(); },
+});
 
 let currentAuth = null;
 let authRequest = 0;
@@ -80,7 +95,12 @@ function updateControls() {
   for (const button of refundsList.querySelectorAll('button')) {
     button.disabled = locked;
   }
+  for (const button of ticketsList.querySelectorAll('button')) {
+    button.disabled = !canAct || decisionGate.busy;
+  }
   refreshLists.disabled = !canAct || decisionGate.busy;
+  if (ticketFilterStatus) ticketFilterStatus.disabled = !canAct || decisionGate.busy;
+  if (ticketFilterAssignment) ticketFilterAssignment.disabled = !canAct || decisionGate.busy;
 }
 
 function clearAdminData() {
@@ -90,6 +110,9 @@ function clearAdminData() {
   refundsLoading = false;
   refunds = [];
   tickets = [];
+  ticketCursor = null;
+  ticketsMore.hidden = true;
+  ticketsMore.disabled = true;
   clearFeedback();
   refundsError.hidden = true;
   refundsStatus.textContent = '';
@@ -99,6 +122,9 @@ function clearAdminData() {
   ticketsStatus.textContent = '';
   ticketsList.setAttribute('aria-busy', 'false');
   replaceChildren(document, ticketsList, []);
+  if (ticketFilterStatus) ticketFilterStatus.value = 'open';
+  if (ticketFilterAssignment) ticketFilterAssignment.value = 'all';
+  inboxUi.clear();
   if (adminGrid) adminGrid.hidden = true;
   refreshLists.disabled = true;
 }
@@ -418,10 +444,11 @@ function renderTicket(ticket) {
       attrs: { id: `ticket-${ticket.id}-title` },
     })
   );
+  const resolved = ticket.status === 'closed';
   top.appendChild(
     createEl(document, 'span', {
-      className: 'status-badge status-badge--open',
-      text: 'Open',
+      className: `status-badge status-badge--${resolved ? 'closed' : 'open'}`,
+      text: resolved ? 'Resolved' : 'Open',
     })
   );
   card.appendChild(top);
@@ -434,39 +461,64 @@ function renderTicket(ticket) {
     group.appendChild(createEl(document, 'dd', { text: value }));
     meta.appendChild(group);
   };
-  addMeta('Customer', `#${ticket.customer_id}`);
+  addMeta('Customer', ticket.customer_name ?
+    `#${ticket.customer_id} ${ticket.customer_name}` : `#${ticket.customer_id}`);
   addMeta('Order', ticket.order_id === null ? 'Not linked' : `#${ticket.order_id}`);
+  if (ticket.assigned_at) {
+    addMeta('Assigned', ticket.assigned_to_me === true ? 'You' :
+      (ticket.assigned_identity_id ? `Staff #${ticket.assigned_identity_id}` : 'Another staff member'));
+  } else if ('assigned_at' in ticket) {
+    addMeta('Assigned', 'Unassigned');
+  }
+  if (ticket.legacy_context === true) addMeta('Conversation', 'Legacy ticket — context unavailable');
   addMeta('Opened', formatDateTime(ticket.created_at));
   card.appendChild(meta);
+
+  const openButton = createEl(document, 'button', {
+    className: 'button button--quiet button--compact',
+    text: `Open ticket #${ticket.id}`,
+    attrs: { type: 'button', 'aria-label': `Open ticket #${ticket.id}` },
+  });
+  openButton.addEventListener('click', () => {
+    void inboxUi.open(ticket.id);
+  });
+  card.appendChild(openButton);
   return card;
 }
 
 function renderTickets() {
   if (tickets.length === 0) {
     replaceChildren(document, ticketsList, [
-      createEl(document, 'p', { className: 'placeholder', text: 'No open tickets.' }),
+      createEl(document, 'p', { className: 'placeholder', text: 'No matching tickets.' }),
     ]);
   } else {
     replaceChildren(document, ticketsList, tickets.map(renderTicket));
   }
+  updateControls();
 }
 
-async function loadTickets() {
+async function loadTickets({ append = false } = {}) {
   if (!currentAuth || currentAuth.role !== 'staff') return { ok: false, authError: true };
   const requestId = ++ticketsRequest;
   const epoch = authEpoch;
   ticketsError.hidden = true;
-  ticketsStatus.textContent = 'Loading open tickets…';
+  ticketsStatus.textContent = 'Loading support tickets…';
   ticketsList.setAttribute('aria-busy', 'true');
-  replaceChildren(document, ticketsList, [
-    createEl(document, 'p', { className: 'placeholder', text: 'Loading open tickets…' }),
+  ticketsMore.disabled = true;
+  if (!append) { ticketCursor = null; ticketsMore.hidden = true; }
+  if (!append) replaceChildren(document, ticketsList, [
+    createEl(document, 'p', { className: 'placeholder', text: 'Loading support tickets…' }),
   ]);
 
   let outcome = { ok: false };
   try {
-    const fresh = await api.listOpenTickets();
+    const status = ticketFilterStatus ? ticketFilterStatus.value : 'open';
+    const assignment = ticketFilterAssignment ? ticketFilterAssignment.value : 'all';
+    const fresh = await api.listInboxTickets({ status, assignment, beforeId: append ? ticketCursor : null });
     if (requestId !== ticketsRequest || epoch !== authEpoch) return { ok: false, superseded: true };
-    tickets = fresh;
+    tickets = append ? [...tickets, ...fresh] : fresh;
+    ticketCursor = fresh.at(-1)?.id ?? null;
+    ticketsMore.hidden = fresh.length < 100;
     renderTickets();
     ticketsStatus.textContent = '';
     outcome = { ok: true };
@@ -489,6 +541,7 @@ async function loadTickets() {
   } finally {
     if (requestId === ticketsRequest && epoch === authEpoch) {
       ticketsList.setAttribute('aria-busy', 'false');
+      ticketsMore.disabled = false;
     }
   }
   return outcome;
@@ -509,6 +562,12 @@ refundsRetry.addEventListener('click', () => {
 ticketsRetry.addEventListener('click', () => {
   void loadTickets();
 });
+for (const control of [ticketFilterStatus, ticketFilterAssignment]) {
+  control?.addEventListener('change', () => {
+    clearFeedback();
+    void loadTickets();
+  });
+}
 authUi.signOutButton?.addEventListener('click', () => {
   void handleSignOut();
 });
@@ -517,3 +576,5 @@ authUi.retryButton?.addEventListener('click', () => {
 });
 
 void bootstrapAuth();
+
+ticketsMore.addEventListener('click', () => { void loadTickets({ append: true }); });

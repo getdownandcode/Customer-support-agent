@@ -44,6 +44,80 @@ test('tracking API uses read-only no-store calls, preserves filters, and strips 
   for (const { options } of calls) { assert.equal(options.method, 'GET'); assert.equal(options.cache, 'no-store'); }
   assert.throws(() => parseRequestPage({ items: [{ ...refund, status: 'closed' }], next_cursor: null }), ApiError);
   assert.throws(() => parseRequestDetail({ ...refundDetail, events: [{}] }), ApiError);
+  const ticketDetail = parseRequestDetail({
+    ...ticket,
+    legacy_history: false,
+    status: 'open',
+    events: [
+      { ...refundDetail.events[0], status: 'open', kind: 'reopened' },
+    ],
+    replies: [
+      { id: 1, author_type: 'staff', body: 'Public reply', created_at: ticket.created_at,
+        visibility: 'public', private_note: 'SECRET' },
+    ],
+  });
+  assert.equal(ticketDetail.events[0].kind, 'reopened');
+  assert.deepEqual(ticketDetail.replies.map((reply) => reply.body), ['Public reply']);
+  assert.doesNotMatch(JSON.stringify(ticketDetail), /SECRET|visibility|private_note/);
+  assert.throws(() => parseRequestDetail({
+    ...ticket, legacy_history: false, events: [], replies: [{ id: 1, author_type: 'system', body: 'x', created_at: ticket.created_at }],
+  }), ApiError);
+});
+
+test('customer ticket detail shows only public replies and sends a reply', async () => {
+  let replies = [
+    { id: 10, author_type: 'staff', body: 'Support public reply', created_at: ticket.created_at },
+  ];
+  let posted = null;
+  const ticketDetail = {
+    ...ticket,
+    status: 'open',
+    legacy_history: false,
+    private_note: 'SECRET PRIVATE NOTE',
+    events: [
+      { id: 1, kind: 'created', status: 'open', customer_message: 'Support request opened.', created_at: ticket.created_at },
+      { id: 2, kind: 'closed', status: 'closed', customer_message: 'Support request resolved.', created_at: ticket.created_at },
+      { id: 3, kind: 'reopened', status: 'open', customer_message: 'Support request reopened.', created_at: ticket.created_at },
+    ],
+  };
+  const page = setup({
+    async getRequest() { return { ...ticketDetail, replies }; },
+    async replyToTicket(id, body) {
+      posted = [id, body];
+      const reply = { id: 11, author_type: 'customer', body, created_at: ticket.created_at };
+      replies = [...replies, reply];
+      return reply;
+    },
+  });
+  await page.ui.start();
+  await page.ui.navigate('#requests/ticket/5');
+  const detail = page.el('request-detail');
+  assert.match(detail.textContent, /Support public reply/);
+  assert.match(detail.textContent, /Reopened/);
+  assert.match(detail.textContent, /Private staff notes are never shown here/);
+  assert.doesNotMatch(detail.textContent, /SECRET/);
+  const form = detail.querySelectorAll('form')[0];
+  const input = form.querySelectorAll('textarea')[0];
+  input.value = '  Any update on my ticket?  ';
+  await form.requestSubmit();
+  await waitFor(() => detail.textContent.includes('Any update on my ticket?'), 'customer reply rendered');
+  assert.deepEqual(posted, [5, 'Any update on my ticket?']);
+  assert.match(detail.textContent, /Support team.*Support public reply.*You.*Any update on my ticket\?/s);
+});
+
+test('customer reply errors are shown without clearing the thread', async () => {
+  const page = setup({
+    async getRequest() { return { ...ticket, legacy_history: false, events: [], replies: [] }; },
+    async replyToTicket() { throw new ApiError('Server error', { status: 500 }); },
+  });
+  await page.ui.start();
+  await page.ui.navigate('#requests/ticket/5');
+  const detail = page.el('request-detail');
+  const form = detail.querySelectorAll('form')[0];
+  form.querySelectorAll('textarea')[0].value = 'Please help';
+  await form.requestSubmit();
+  await waitFor(() => detail.textContent.includes('Could not send your reply'), 'reply error');
+  assert.match(detail.textContent, /No replies yet/);
 });
 
 test('cards, timeline and legacy requests render safely and map closed to resolved', async () => {
@@ -350,4 +424,51 @@ test('incompatible status is cleared when changing request type', async () => {
   await waitFor(() => calls.length === 2);
   assert.equal(page.el('requests-filter-status').value, '');
   assert.deepEqual(calls[1], { cursor: null, kind: 'refund', status: null });
+});
+
+test('late customer reply cannot erase a draft after reopening the same request', async () => {
+  const pending = createDeferred();
+  let reads = 0;
+  const page = setup({
+    async getRequest() { reads += 1; return { ...ticket, legacy_history: true, events: [], replies: [] }; },
+    async replyToTicket() { return pending.promise; },
+  });
+  await page.ui.start();
+  await page.ui.navigate('#requests/ticket/5');
+  const oldForm = page.el('request-detail').querySelectorAll('form')[0];
+  oldForm.querySelectorAll('textarea')[0].value = 'old reply';
+  const posting = oldForm.dispatchEvent({ type: 'submit' });
+  await page.ui.navigate('#requests');
+  await page.ui.navigate('#requests/ticket/5');
+  const newer = page.el('request-detail').querySelectorAll('textarea')[0];
+  newer.value = 'new draft';
+  const before = reads;
+  pending.resolve({ ok: true });
+  await posting;
+  assert.equal(reads, before);
+  assert.equal(page.el('request-detail').querySelectorAll('textarea')[0].value, 'new draft');
+});
+
+test('customer reply is single-flight across refresh and locks input until settled', async () => {
+  const pending = createDeferred();
+  let posts = 0;
+  const page = setup({
+    async getRequest() { return { ...ticket, legacy_history: false, events: [], replies: [] }; },
+    async replyToTicket() { posts += 1; return pending.promise; },
+  });
+  await page.ui.start('#requests/ticket/5');
+  const form = () => page.el('request-detail').querySelectorAll('form')[0];
+  const input = () => form().querySelectorAll('textarea')[0];
+  input().value = 'one reply';
+  const posting = form().dispatchEvent({ type: 'submit' });
+  assert.equal(input().disabled, true);
+  await page.ui.refresh();
+  assert.equal(input().disabled, true);
+  assert.equal(form().querySelectorAll('button')[0].disabled, true);
+  await form().dispatchEvent({ type: 'submit' });
+  assert.equal(posts, 1);
+  pending.resolve({ ok: true });
+  await posting;
+  assert.equal(input().disabled, false);
+  assert.equal(input().value, '');
 });

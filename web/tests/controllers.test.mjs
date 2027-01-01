@@ -150,10 +150,16 @@ const sampleRefund = {
 const sampleTicket = {
   id: 4,
   customer_id: 1,
+  customer_name: 'Aarav',
   order_id: 1003,
   summary: 'Customer asked for a human.',
   status: 'open',
   created_at: '2026-12-31T09:03:00Z',
+  origin_conversation_id: null,
+  legacy_context: true,
+  assigned_identity_id: null,
+  assigned_at: null,
+  assigned_to_me: false,
 };
 
 function resultBody(ok, message, data = {}) {
@@ -964,7 +970,7 @@ test('admin approve disables controls while pending, sends payload and refreshes
       if (call.url === '/api/admin/refunds' && call.method === 'GET') {
         return jsonResponse(refunds);
       }
-      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+      if (call.url.startsWith('/api/admin/support/tickets') && call.method === 'GET') {
         return jsonResponse(tickets);
       }
       if (call.url === '/api/admin/refunds/12' && call.method === 'POST') {
@@ -1035,7 +1041,7 @@ test('admin approve disables controls while pending, sends payload and refreshes
     2
   );
   assert.equal(
-    calls.filter((call) => call.url === '/api/admin/tickets' && call.method === 'GET').length,
+    calls.filter((call) => call.url.startsWith('/api/admin/support/tickets') && call.method === 'GET').length,
     2
   );
 });
@@ -1051,7 +1057,7 @@ test('admin reject sends the rejected decision and restores controls after succe
     caseId: 'admin-reject',
     responder: (call) => {
       if (call.url === '/api/admin/refunds') return jsonResponse(refunds);
-      if (call.url === '/api/admin/tickets') return jsonResponse([]);
+      if (call.url.startsWith('/api/admin/support/tickets')) return jsonResponse([]);
       if (call.url === '/api/admin/refunds/13' && call.method === 'POST') {
         postCalls += 1;
         return pendingPost.promise;
@@ -1101,7 +1107,7 @@ test('admin stale review reports the conflict, refreshes lists and restores cont
       if (call.url === '/api/admin/refunds' && call.method === 'GET') {
         return jsonResponse(refunds);
       }
-      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+      if (call.url.startsWith('/api/admin/support/tickets') && call.method === 'GET') {
         return jsonResponse([]);
       }
       if (call.url === '/api/admin/refunds/12' && call.method === 'POST') {
@@ -1155,7 +1161,7 @@ test('admin successful decision with failed refresh shows both outcomes and reco
         if (failRefunds) return detailResponse('Refund service unavailable', 503);
         return jsonResponse(refunds);
       }
-      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+      if (call.url.startsWith('/api/admin/support/tickets') && call.method === 'GET') {
         return jsonResponse([sampleTicket]);
       }
       if (call.url === '/api/admin/refunds/12' && call.method === 'POST') {
@@ -1207,7 +1213,7 @@ test('admin successful decision with failed refresh shows both outcomes and reco
     2
   );
   assert.equal(
-    calls.filter((call) => call.url === '/api/admin/tickets' && call.method === 'GET').length,
+    calls.filter((call) => call.url.startsWith('/api/admin/support/tickets') && call.method === 'GET').length,
     2
   );
   assert.match(document.getElementById('tickets-list').textContent, /Ticket #4/);
@@ -1228,4 +1234,228 @@ test('admin successful decision with failed refresh shows both outcomes and reco
     calls.filter((call) => call.url === '/api/admin/refunds' && call.method === 'GET').length,
     3
   );
+});
+
+test('admin support inbox filters, claims, replies, notes, resolves, reopens and survives summary outage', async () => {
+  const detailBase = {
+    ...sampleTicket,
+    origin_conversation_id: 'conv-4',
+    legacy_context: false,
+    assigned_identity_id: null,
+    assigned_at: null,
+    assigned_to_me: false,
+    order: sampleOrder,
+    conversation_messages: [
+      { id: 1, role: 'user', content: 'Original message about a missing item', created_at: sampleTicket.created_at },
+    ],
+    thread: [
+      {
+        id: 1,
+        ticket_id: 4,
+        author_type: 'staff',
+        author_staff_id: null,
+        visibility: 'private',
+        body: 'Existing private staff note',
+        created_at: sampleTicket.created_at,
+      },
+    ],
+  };
+  const closedTicket = {
+    ...sampleTicket,
+    id: 6,
+    status: 'closed',
+    summary: 'Closed ticket record',
+  };
+  let detailState = { ...detailBase };
+  let claimConflict = true;
+  let summaryFails = false;
+  const posts = [];
+  const listUrls = [];
+  const page = await loadController({
+    script: 'admin.js',
+    htmlFile: 'admin.html',
+    caseId: 'admin-inbox-flow',
+    responder: async (call) => {
+      const url = call.url;
+      if (url === '/api/admin/refunds' && call.method === 'GET') return jsonResponse([]);
+      if (url.startsWith('/api/admin/support/tickets?') && call.method === 'GET') {
+        listUrls.push(url);
+        return jsonResponse(url.includes('status=closed') ? [closedTicket] : [detailState]);
+      }
+      if (url === '/api/admin/support/tickets/4' && call.method === 'GET') {
+        return jsonResponse(detailState);
+      }
+      if (call.method === 'POST' && url.startsWith('/api/admin/support/tickets/4/')) {
+        const action = url.split('/').pop();
+        const body = call.rawBody ? JSON.parse(call.rawBody) : null;
+        posts.push({ action, body, headers: call.headers });
+        if (action === 'claim') {
+          if (claimConflict) {
+            claimConflict = false;
+            return detailResponse('Ticket is already assigned to another staff member.', 409);
+          }
+          detailState = { ...detailState, assigned_at: sampleTicket.created_at, assigned_to_me: true };
+          return jsonResponse(resultBody(true, 'Ticket #4 assigned.'));
+        }
+        if (action === 'assign') {
+          detailState = {
+            ...detailState,
+            assigned_identity_id: body.identity_id,
+            assigned_at: sampleTicket.created_at,
+            assigned_to_me: body.identity_id === 2 ? false : detailState.assigned_to_me,
+          };
+          return jsonResponse(resultBody(true, 'Ticket #4 assigned.'));
+        }
+        if (action === 'replies' || action === 'notes') {
+          const message = {
+            id: detailState.thread.length + 1,
+            ticket_id: 4,
+            author_type: 'staff',
+            author_staff_id: null,
+            visibility: action === 'notes' ? 'private' : 'public',
+            body: body.body,
+            created_at: sampleTicket.created_at,
+          };
+          detailState = { ...detailState, thread: [...detailState.thread, message] };
+          return jsonResponse(resultBody(true, action === 'notes' ? 'Private note added.' : 'Public reply added.'));
+        }
+        if (action === 'resolve') {
+          detailState = { ...detailState, status: 'closed' };
+          return jsonResponse(resultBody(true, 'Support request resolved.'));
+        }
+        if (action === 'reopen') {
+          detailState = { ...detailState, status: 'open' };
+          return jsonResponse(resultBody(true, 'Support request reopened.'));
+        }
+        if (action === 'summary') {
+          if (summaryFails) {
+            return detailResponse('Ticket summary is unavailable right now. The inbox is still usable.', 503);
+          }
+          return jsonResponse({ summary: 'AI summary text', generated: true, label: 'AI-generated summary' });
+        }
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const { document } = page;
+  const ticketsList = document.getElementById('tickets-list');
+  const detail = document.getElementById('ticket-detail');
+  const adminError = document.getElementById('admin-error');
+  const statusFilter = document.getElementById('ticket-filter-status');
+  const assignmentFilter = document.getElementById('ticket-filter-assignment');
+
+  await waitFor(
+    () => ticketsList.textContent.includes('Ticket #4') && statusFilter.disabled === false,
+    'inbox loaded and filters enabled'
+  );
+  assert.equal(listUrls[0], '/api/admin/support/tickets?status=open&assignment=all');
+
+  statusFilter.value = 'closed';
+  await statusFilter.dispatchEvent({ type: 'change' });
+  await waitFor(() => ticketsList.textContent.includes('Closed ticket record'), 'closed filter');
+  assert.match(listUrls[listUrls.length - 1], /status=closed/);
+  assert.match(ticketsList.textContent, /Resolved/);
+
+  statusFilter.value = 'open';
+  await statusFilter.dispatchEvent({ type: 'change' });
+  await waitFor(() => ticketsList.textContent.includes('Ticket #4'), 'open filter restored');
+  assignmentFilter.value = 'mine';
+  await assignmentFilter.dispatchEvent({ type: 'change' });
+  await waitFor(() => listUrls.some((url) => url.includes('assignment=mine')), 'mine filter');
+  assignmentFilter.value = 'all';
+  await assignmentFilter.dispatchEvent({ type: 'change' });
+  await waitFor(() => listUrls[listUrls.length - 1].includes('assignment=all') && ticketsList.textContent.includes('Ticket #4'), 'all filter restored');
+
+  await ticketsList.querySelectorAll('button')[0].click();
+  await waitFor(
+    () => detail.hidden === false && detail.textContent.includes('Original message about a missing item'),
+    'ticket detail opened'
+  );
+  assert.match(detail.textContent, /Spice Route/);
+  assert.match(detail.textContent, /Existing private staff note/);
+  assert.match(detail.textContent, /Private note \(staff only\)/);
+  assert.doesNotMatch(detail.textContent, /Legacy ticket/);
+
+  const findButton = (label) => detail.querySelectorAll('button').find((button) => button.textContent === label);
+  const findForm = (className) => detail.querySelectorAll(`.${className}`)[0];
+
+  await findButton('Claim ticket').click();
+  await waitFor(() => /already assigned/.test(adminError.textContent), 'claim conflict message');
+  assert.match(adminError.textContent, /Ticket is already assigned to another staff member\./);
+
+  await findButton('Claim ticket').click();
+  await waitFor(() => detail.textContent.includes('Assigned to you'), 'claimed ticket');
+
+  const assignForm = findForm('ticket-assign');
+  assignForm.querySelectorAll('input')[0].value = '2';
+  await assignForm.requestSubmit();
+  await waitFor(() => posts.some((post) => post.action === 'assign'), 'assign posted');
+  await waitFor(() => detail.textContent.includes('Assigned to staff #2'), 'assignment displayed');
+  assert.deepEqual(posts.find((post) => post.action === 'assign').body, { identity_id: 2 });
+
+  const publicForm = findForm('ticket-public-reply');
+  publicForm.querySelectorAll('textarea')[0].value = 'Public update from staff';
+  await publicForm.requestSubmit();
+  await waitFor(() => detail.textContent.includes('Public update from staff'), 'public reply displayed');
+  assert.match(detail.textContent, /Support team \(public reply\)/);
+
+  const noteForm = findForm('ticket-private-note');
+  noteForm.querySelectorAll('textarea')[0].value = 'SECRET internal note';
+  await noteForm.requestSubmit();
+  await waitFor(() => detail.textContent.includes('SECRET internal note'), 'private note displayed');
+
+  await findButton('Resolve ticket').click();
+  await waitFor(() => findButton('Reopen ticket'), 'resolved ticket shows reopen');
+  await findButton('Reopen ticket').click();
+  await waitFor(() => findButton('Resolve ticket'), 'reopened ticket shows resolve');
+  assert.ok(posts.some((post) => post.action === 'resolve'));
+  assert.ok(posts.some((post) => post.action === 'reopen'));
+
+  await findButton('Generate AI summary').click();
+  await waitFor(
+    () => detail.textContent.includes('AI-generated summary') && detail.textContent.includes('AI summary text'),
+    'generated summary shown'
+  );
+  assert.equal(detail.querySelectorAll('textarea').length, 2, 'summary relies on visible labels, not an input');
+
+  summaryFails = true;
+  await findButton('Generate AI summary').click();
+  await waitFor(() => detail.textContent.includes('Summary unavailable'), 'summary outage shown');
+  assert.match(detail.textContent, /The inbox is still usable/);
+  assert.match(adminError.textContent, /Ticket summary is unavailable right now/);
+  assert.match(ticketsList.textContent, /Ticket #4/);
+  assert.equal(statusFilter.disabled, false);
+
+  await findButton('Back to inbox').click();
+  assert.equal(detail.hidden, true);
+
+  detailState = { ...detailState, legacy_context: true, conversation_messages: [] };
+  await ticketsList.querySelectorAll('button')[0].click();
+  await waitFor(
+    () => detail.hidden === false && detail.textContent.includes('Legacy ticket: originating conversation context is unavailable.'),
+    'legacy label shown'
+  );
+});
+
+test('admin Load more reaches older tickets beyond the first 100', async () => {
+  const first = Array.from({ length: 100 }, (_, i) => ({ ...sampleTicket, id: 107 - i }));
+  const older = Array.from({ length: 7 }, (_, i) => ({ ...sampleTicket, id: 7 - i }));
+  const page = await loadController({
+    script: 'admin.js', htmlFile: 'admin.html', caseId: 'inbox-pagination',
+    responder: call => {
+      if (call.url === '/api/admin/refunds') return jsonResponse([]);
+      if (call.url.startsWith('/api/admin/support/tickets?')) {
+        return jsonResponse(call.url.includes('before_id=8') ? older : first);
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const list = page.document.getElementById('tickets-list');
+  const more = page.document.getElementById('tickets-more');
+  await waitFor(() => !more.hidden && !more.disabled);
+  assert.equal(list.querySelectorAll('button').length, 100);
+  await more.click();
+  await waitFor(() => list.querySelectorAll('button').length === 107);
+  assert.ok(list.querySelectorAll('button').some(button => button.textContent === 'Open ticket #1'));
+  assert.equal(more.hidden, true);
 });

@@ -192,6 +192,35 @@ class Ticket(Base):
         enum_column(TicketStatus), default=TicketStatus.OPEN
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    origin_conversation_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    origin_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    assigned_identity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("identities.id"), index=True
+    )
+    assigned_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class TicketMessage(Base):
+    __tablename__ = "ticket_messages"
+    __table_args__ = (
+        CheckConstraint("author_type IN ('staff', 'customer')", name="ticket_message_author_valid"),
+        CheckConstraint(
+            "visibility IN ('public', 'private')", name="ticket_message_visibility_valid"
+        ),
+        CheckConstraint(
+            "visibility = 'public' OR author_type = 'staff'", name="private_note_staff_only"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ticket_id: Mapped[int] = mapped_column(ForeignKey("tickets.id"), index=True)
+    author_type: Mapped[str] = mapped_column(String(16))
+    author_staff_id: Mapped[int | None] = mapped_column(ForeignKey("identities.id"))
+    visibility: Mapped[str] = mapped_column(String(16))
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class Message(Base):
@@ -252,7 +281,8 @@ class RequestEvent(Base):
             "AND status IN ('pending', 'approved', 'rejected') "
             "AND kind IN ('created', 'reviewed')) "
             "OR (ticket_id IS NOT NULL AND refund_id IS NULL "
-            "AND status IN ('open', 'closed') AND kind IN ('created', 'closed'))",
+            "AND status IN ('open', 'closed') "
+            "AND kind IN ('created', 'closed', 'reopened'))",
             name="request_event_target_valid",
         ),
     )
