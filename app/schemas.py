@@ -84,6 +84,7 @@ class TicketMessageOut(BaseModel):
     ticket_id: int
     author_type: Literal["staff", "customer"]
     author_staff_id: int | None
+    authored_by_me: bool = False
     visibility: Literal["public", "private"]
     body: str
     created_at: datetime
@@ -150,9 +151,10 @@ class Action(BaseModel):
 
 
 class PendingAction(BaseModel):
-    tool: Literal["cancel_order", "request_refund"]
+    tool: Literal["cancel_order", "request_refund", "create_ticket"]
     arguments: dict[str, Any]
     proposed_at_message_id: int
+    preflight_signature: dict[str, Any] | None = None
 
 
 class ChatRequest(BaseModel):
@@ -160,10 +162,12 @@ class ChatRequest(BaseModel):
 
     conversation_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     message: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    pending_action_id: int | None = Field(default=None, strict=True, ge=1)
 
 
 class ChatResponse(BaseModel):
     reply: str
+    pending_action_id: int | None = None
     sources: list[Source] = Field(default_factory=list)
     actions: list[Action] = Field(default_factory=list)
 

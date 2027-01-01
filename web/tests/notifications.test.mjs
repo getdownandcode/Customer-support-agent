@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { ApiError, createApi } from '../api.js';
-import { createNotificationsUi } from '../notifications-ui.js';
+import { createNotificationsUi } from './legacy/notifications-ui.js';
 import { createDeferred, createFakeDocument } from './fake_dom.mjs';
 
-const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+const html = await readFile(new URL('./fixtures/customer-shell.html', import.meta.url), 'utf8');
 const date = '2027-01-01T03:04:05Z';
 const row = { id: 10, kind: 'ticket_reply', request_kind: 'ticket', request_id: 7,
   message: 'A new reply <script>', created_at: date, read_at: null };

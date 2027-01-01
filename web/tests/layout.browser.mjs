@@ -1,52 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { mountApp, withPage, refund, now } from './fixtures/browser.mjs';
+import './fixtures/react-flows.mjs';
 
-const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const origin = 'http://quickbite.test';
-const now = '2027-01-01T09:00:00Z';
-const ticket = { kind: 'ticket', id: 1, order_id: null, amount: null,
-  reason: 'Coupon not working', status: 'open', created_at: now };
-const refund = { kind: 'refund', id: 1, order_id: 1004, amount: 450,
-  reason: 'damaged', status: 'pending', created_at: now };
-const order = { id: 1004, customer_id: 1, restaurant: 'QuickBite Kitchen', status: 'delivered',
-  total: 450, delivery_fee: 0, placed_at: now, eta: now, delivered_at: now,
-  items: [{ id: 1, name: 'Pizza', price: 450, qty: 1 }] };
-const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2' };
-
-async function fixture(page, { historyError = false } = {}) {
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    const p = url.pathname;
-    const json = (value, status = 200) => route.fulfill({ json: value, status });
-    if (p === '/api/auth/me') return json({ authenticated: true, local_demo: true,
-      role: 'staff', customer: { id: 1, name: 'Demo Customer' }, csrf_token: null,
-      login_url: '/auth/login', auth_configured: false });
-    if (p === '/api/orders') return json([order]);
-    if (p === '/api/requests') return json({ items: [ticket, refund].filter((item) =>
-      !url.searchParams.has('kind') || item.kind === url.searchParams.get('kind')), next_cursor: null });
-    if (p === '/api/requests/ticket/1') return json({ ...ticket, legacy_history: false,
-      events: [{ id: 1, kind: 'created', status: 'open', customer_message: 'Support request opened.', created_at: now }] });
-    if (p.startsWith('/api/chat/')) {
-      if (historyError) return json({ detail: 'Could not load your conversation. Please try again.' }, 503);
-      return json(Array.from({ length: 14 }, (_, i) => ({ id: i + 1,
-        conversation_id: p.split('/').at(-1), role: i % 2 ? 'assistant' : 'user',
-        content: i % 2 ? '**Delivery fee:** Rs 40. Your delivery is free above **Rs 499**.' : 'What is the delivery fee?',
-        meta_json: { sources: [], actions: [] }, created_at: now })));
-    }
-    if (p.startsWith('/api/')) return json({ detail: 'Unexpected fixture request' }, 404);
-    const file = path.resolve(root, `.${p === '/' ? '/index.html' : p}`);
-    if (!file.startsWith(root + path.sep) || !types[path.extname(file)]) return route.abort();
-    try { return route.fulfill({ body: await readFile(file), contentType: types[path.extname(file)] }); }
-    catch { return route.abort(); }
-  });
-  await page.goto(origin);
+async function fixture(page, options = {}) {
+  await mountApp(page, { role: 'staff', ...options });
   await page.locator('#requests-list .request-card').first().waitFor();
-  await page.locator(historyError ? '#chat-load-error' : '#chat-log .message').first().waitFor({ state: 'visible' });
+  await page.locator(options.historyError ? '#chat-load-error' : '#chat-log .message').first().waitFor({ state: 'visible' });
 }
 
 async function rect(page, selector) {
@@ -54,14 +14,6 @@ async function rect(page, selector) {
     const { x, y, width, height, bottom } = el.getBoundingClientRect();
     return { x, y, width, height, bottom };
   });
-}
-
-async function withPage(viewport, run) {
-  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}) });
-  try {
-    const page = await browser.newPage({ viewport, reducedMotion: 'reduce' });
-    await run(page);
-  } finally { await browser.close(); }
 }
 
 for (const viewport of [{ width: 1408, height: 703 }, { width: 1024, height: 600 }]) {
@@ -87,20 +39,41 @@ for (const viewport of [{ width: 1408, height: 703 }, { width: 1024, height: 600
   });
 }
 
-test('single ticket stays compact and its detail opens, then returns to list', async () => {
+test('single ticket has an expansive reply panel and Back restores list filters', async () => {
   await withPage({ width: 1408, height: 703 }, async page => {
-    await fixture(page);
+    await fixture(page, { api: {
+      'GET /api/requests/refund/1': ({ json }) => json({ ...refund, legacy_history: false,
+        events: [{ id: 1, kind: 'created', status: 'pending', customer_message: 'Refund recorded.', created_at: now }] }),
+    } });
     await page.getByLabel('Request type').selectOption('ticket');
+    await page.locator('#requests-filter-status').selectOption('open');
     await page.getByRole('link', { name: 'View ticket #1' }).waitFor();
     assert.ok((await rect(page, '#requests-list .request-card')).width <= 401);
     await page.getByRole('link', { name: 'View ticket #1' }).click();
     await page.getByRole('heading', { name: 'Request history' }).waitFor();
+    assert.equal(await page.getByLabel('Request type').isVisible(), false);
+    assert.equal(await page.locator('#requests-filter-status').isVisible(), false);
+    assert.ok(await page.locator('#requests-refresh').isVisible(), 'detail keeps its refresh action');
     const summary = await rect(page, '#request-detail .request-card');
     const history = await rect(page, '.request-history');
-    assert.ok(history.x > summary.x + summary.width - 1, 'history is beside the summary');
+    const thread = await rect(page, '.request-thread');
+    const composer = await rect(page, '.request-thread textarea');
+    assert.ok(Math.abs(summary.x - history.x) < 1 && history.y >= summary.bottom, 'history stays in the compact context column');
+    assert.ok(thread.x > summary.x + summary.width - 1 && thread.width >= summary.width * 1.5, 'replies occupy the wider column');
+    assert.ok(composer.height >= 100 && composer.width >= thread.width - 44, 'composer is spacious');
     await page.getByRole('link', { name: 'Back to list' }).click();
     assert.equal(new URL(page.url()).hash, '#requests');
     await page.getByRole('link', { name: 'View ticket #1' }).waitFor();
+    assert.equal(await page.getByLabel('Request type').inputValue(), 'ticket');
+    assert.equal(await page.locator('#requests-filter-status').inputValue(), 'open');
+
+    await page.getByLabel('Request type').selectOption('refund');
+    await page.getByRole('link', { name: 'View refund #1' }).waitFor();
+    await page.getByRole('link', { name: 'View refund #1' }).click();
+    await page.getByRole('heading', { name: 'Request history' }).waitFor();
+    assert.equal(await page.locator('.request-thread').count(), 0, 'refund detail does not include ticket replies');
+    assert.equal(await page.getByLabel('Request type').isVisible(), false);
+    assert.ok((await rect(page, '.request-history')).x > (await rect(page, '#request-detail .request-card')).x, 'refund keeps its compact history layout');
   });
 });
 
@@ -120,8 +93,54 @@ for (const width of [390, 320]) {
       assert.equal(await page.locator('#orders-drawer').getAttribute('inert'), '');
       await page.getByRole('link', { name: 'View ticket #1' }).click();
       await page.getByRole('heading', { name: 'Request history' }).waitFor();
-      assert.ok((await rect(page, '.request-history')).y >= (await rect(page, '#request-detail .request-card')).bottom);
+      const summary = await rect(page, '#request-detail .request-card');
+      const replies = await rect(page, '.request-thread');
+      const history = await rect(page, '.request-history');
+      assert.ok(replies.y >= summary.bottom && history.y >= replies.bottom, 'mobile details stack in reading order');
+      assert.ok(Math.abs(replies.x - summary.x) < 1 && Math.abs(history.x - replies.x) < 1, 'all sections share the mobile layout edge');
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     });
   });
 }
+
+test('chat keeps the latest reply reachable after late text reflow without pulling readers to the end', async () => {
+  await withPage({ width: 390, height: 844 }, async page => {
+    await fixture(page);
+    const atEnd = () => {
+      const el = document.getElementById('chat-content');
+      return Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 2;
+    };
+    const nextLayout = () => page.evaluate(
+      () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.waitForFunction(atEnd);
+    // Simulate a late font-metric change, independently of network/font-cache timing.
+    const textStyle = await page.addStyleTag({ content: '#chat-log .message, #chat-log .md { font-family: monospace; font-size: 1.25rem; }' });
+    await page.waitForFunction(atEnd);
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.waitForFunction(atEnd);
+
+    // A person reading old messages must not be yanked back to the newest reply.
+    const chat = page.locator('#chat-content');
+    await chat.evaluate(el => {
+      const earlier = el.querySelectorAll('.message')[4];
+      el.scrollTop += earlier.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    });
+    // Process the browser's scroll event before changing layout again.
+    await nextLayout();
+    await textStyle.evaluate(el => el.remove());
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nextLayout();
+    assert.ok(await chat.evaluate(el => {
+      const earlier = el.querySelectorAll('.message')[4].getBoundingClientRect();
+      const view = el.getBoundingClientRect();
+      return earlier.bottom > view.top && earlier.top < view.bottom &&
+        el.scrollHeight - el.clientHeight - el.scrollTop > 120;
+    }), 'the earlier message remains in view, far from the latest reply');
+
+    // Returning to the end restores tracking after another viewport change.
+    await chat.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await nextLayout();
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.waitForFunction(atEnd);
+  });
+});

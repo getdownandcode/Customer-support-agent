@@ -101,6 +101,8 @@ SSE emits committed results; interrupted clients reconcile persisted history.
 ```sh
 uv run ruff check .
 uv run ruff format --check .
+npm ci --prefix web
+npm --prefix web run build
 uv run pytest -q
 QUICKBITE_TEST_DATABASE_URL=postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite uv run pytest -q
 node --test web/tests/*.test.mjs

@@ -53,9 +53,12 @@ PKCE `S256`, and signed ID tokens works without code changes.
   `POST /api/refunds/preview`, `POST /api/refunds/confirm`) requires the session's
   `X-CSRF-Token` header (returned by `GET /api/auth/me`). Missing/invalid tokens
   return `403` before any route mutation or SSE stream begins.
-- Tracking GETs (`/api/requests` and its details) also send the bootstrapped
-  `X-CSRF-Token` as a session binding. A changed cookie in another tab returns
-  `401`, clears cached requests and requires a fresh bootstrap.
+- Customer tracking GETs (`/api/orders`, `/api/orders/showcase`,
+  `/api/chat/{conversation_id}`, `/api/requests` and its details, and
+  `/api/notifications`) also require the bootstrapped `X-CSRF-Token` as a session
+  binding. Missing/stale tokens return `401`; fetch `/api/auth/me` again before
+  retrying. An already-open tab running the pre-upgrade client must reload the page
+  to use the current API client. Explicit local demo mode needs no token.
 - Current `identities.role` is queried live from PostgreSQL on every request, so
   `revoke-staff` takes effect immediately for existing sessions.
 

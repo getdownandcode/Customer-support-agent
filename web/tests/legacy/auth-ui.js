@@ -1,4 +1,4 @@
-import { accountDisplayName } from './view-models.js';
+import { accountDisplayName } from '../../view-models.js';
 
 const DEFAULT_LOGIN_URL = '/auth/login';
 

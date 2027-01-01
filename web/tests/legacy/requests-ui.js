@@ -1,6 +1,6 @@
-import { ApiError } from './api.js';
-import { createEl, replaceChildren } from './dom.js';
-import { formatDateTime, formatRs, refundReasonLabel, refundStatusLabel } from './view-models.js';
+import { ApiError } from '../../api.js';
+import { createEl, replaceChildren } from '../../dom.js';
+import { formatDateTime, formatRs, refundReasonLabel, refundStatusLabel } from '../../view-models.js';
 
 export const requestHref = (kind, id) => `#requests/${kind}/${id}`;
 const statusLabel = (status) => status === 'closed' ? 'Resolved' :

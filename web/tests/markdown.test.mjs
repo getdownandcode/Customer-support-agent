@@ -161,3 +161,82 @@ test('deep list nesting is bounded and preserves the remaining lines', () => {
   assert.equal(root.querySelectorAll('ul').length, 33);
   assert.match(root.textContent, /Item 79/);
 });
+
+test('renders a refund table with semantic column headers, alignment, and inline Markdown', () => {
+  const source = [
+    'Here are your recent refunds:',
+    '| Refund | Status | Amount |',
+    '| :--- | :---: | ---: |',
+    '| **#401** | Pending | Rs 50 |',
+    '| #402 | Approved | Rs 120 |',
+    'Amounts are simulated.',
+  ].join('\n');
+  const root = renderMarkdown(makeDoc(), source);
+  const table = root.querySelectorAll('table')[0];
+  assert.ok(table);
+  const wrapper = root.children.find(node => node.className === 'md-table-scroll');
+  assert.equal(wrapper.getAttribute('tabindex'), '0');
+  assert.equal(wrapper.getAttribute('role'), 'region');
+  assert.equal(wrapper.getAttribute('aria-label'), 'Scrollable table');
+  const headers = table.querySelectorAll('thead')[0].querySelectorAll('th');
+  assert.deepEqual(headers.map(h => h.textContent), ['Refund', 'Status', 'Amount']);
+  assert.deepEqual(headers.map(h => h.getAttribute('scope')), ['col', 'col', 'col']);
+  assert.deepEqual(headers.map(h => h.className), ['md-table--left', 'md-table--center', 'md-table--right']);
+  assert.deepEqual(table.querySelectorAll('tbody')[0].querySelectorAll('tr').map(row =>
+    row.querySelectorAll('td').map(cell => cell.textContent)), [
+    ['#401', 'Pending', 'Rs 50'],
+    ['#402', 'Approved', 'Rs 120'],
+  ]);
+  assert.equal(table.querySelectorAll('strong')[0].textContent, '#401');
+  assert.deepEqual(root.querySelectorAll('p').map(p => p.textContent),
+    ['Here are your recent refunds:', 'Amounts are simulated.']);
+});
+
+test('accepts optional outer pipes and retains escaped pipes including code spans', () => {
+  const source = [
+    'Description | Details',
+    '--- | ---',
+    'Cold \\| damaged | `fee\\|refund`',
+    String.raw`Path ending in backslash \\ | Ready`,
+    '| Empty detail | |',
+  ].join('\n');
+  const cells = renderMarkdown(makeDoc(), source).querySelectorAll('td');
+  assert.deepEqual(cells.map(cell => cell.textContent),
+    ['Cold | damaged', 'fee|refund', 'Path ending in backslash \\', 'Ready', 'Empty detail', '']);
+});
+
+test('does not treat prose or malformed headers as a table, and preserves malformed body rows', () => {
+  for (const source of [
+    'A pipe | in a sentence',
+    '| Refund | Amount |\n| --- |\n| #1 | Rs 50 |',
+    'Refund | Amount\n--- | nonsense\n#1 | Rs 50',
+  ]) {
+    const root = renderMarkdown(makeDoc(), source);
+    assert.equal(root.querySelectorAll('table').length, 0);
+    assert.equal(root.textContent, source.replace(/\n/g, ''));
+  }
+  const root = renderMarkdown(makeDoc(),
+    '| Refund | Amount |\n| --- | --- |\n| #1 | Rs 50 |\n| #2 | Rs 60 | Extra data |');
+  assert.equal(root.querySelectorAll('td').length, 2);
+  assert.match(root.textContent, /\| #2 \| Rs 60 \| Extra data \|/);
+});
+
+test('renders pipe rows in fenced code literally, not as a table', () => {
+  const source = '```markdown\nA | B\n--- | ---\n1 | 2\n```';
+  const root = renderMarkdown(makeDoc(), source);
+  assert.equal(root.querySelectorAll('table').length, 0);
+  assert.equal(root.querySelectorAll('code')[0].textContent, 'A | B\n--- | ---\n1 | 2');
+});
+
+test('table cells use the same safe URL and text rendering as paragraphs', () => {
+  const source = '| Details | Link |\n| --- | --- |\n| <img src="test" alt="test"> | [Unsupported](ftp://example.com/test) |\n' +
+    '| **Policy** | [Read policy](https://example.com/help) |';
+  const root = renderMarkdown(makeDoc(), source);
+  assert.equal(root.querySelectorAll('td').length, 4);
+  assert.equal(root.querySelectorAll('img').length, 0);
+  assert.equal(root.querySelectorAll('script').length, 0);
+  assert.equal(root.querySelectorAll('a').length, 1);
+  assert.equal(root.querySelectorAll('a')[0].getAttribute('href'), 'https://example.com/help');
+  assert.match(root.textContent, /<img src="test" alt="test">/);
+  assert.match(root.textContent, /\[Unsupported\]\(ftp:\/\/example\.com\/test\)/);
+});

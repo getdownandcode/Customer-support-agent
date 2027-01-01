@@ -66,8 +66,13 @@ async def collect(response, on_event=None):
     return events
 
 
-def response(message="Hello", conversation="sse-test"):
-    return stream.chat_stream(ChatRequest(conversation_id=conversation, message=message), 1)
+def response(message="Hello", conversation="sse-test", *, pending_action_id=None):
+    return stream.chat_stream(
+        ChatRequest(
+            conversation_id=conversation, message=message, pending_action_id=pending_action_id
+        ),
+        1,
+    )
 
 
 @pytest.fixture
@@ -118,7 +123,10 @@ def test_progress_arrives_while_model_is_blocked_and_heartbeats_continue(streami
             assert not release.is_set()
             release.set()
             rest = [parse(frame) async for frame in iterator if not frame.startswith(":")]
-            assert rest[-1] == ("result", {"reply": "Ready", "sources": [], "actions": []})
+            assert rest[-1] == (
+                "result",
+                {"reply": "Ready", "sources": [], "actions": [], "pending_action_id": None},
+            )
         finally:
             release.set()
             await iterator.aclose()
@@ -145,7 +153,11 @@ def test_confirmation_result_is_published_after_commit(streaming, monkeypatch, e
                 assert db.get(Order, 1003).status == OrderStatus.CANCELLED
                 assert db.scalar(select(Refund.amount).where(Refund.order_id == 1003)) == 250
 
-    confirmed = asyncio.run(collect(response("Yes"), check_commit))
+    confirmed = asyncio.run(
+        collect(
+            response("Yes", pending_action_id=proposal[-1][1]["pending_action_id"]), check_commit
+        )
+    )
     assert [kind for kind, _ in confirmed].count("result") == 1
     assert confirmed[-1][1]["actions"][0]["result"]["ok"] is True
 
@@ -327,3 +339,32 @@ def test_stream_route_rejects_customer_override_and_scopes_order_access(
         assert set(db.scalars(select(Message.customer_id))) == {1}
     assert private_restaurant not in "\n".join(model.seen)
     assert private_restaurant not in result.text
+
+
+def test_stream_rejects_stale_tab_id_then_accepts_displayed_reproposal(
+    streaming, monkeypatch, engine
+):
+    model = ScriptedLLM(
+        tool("cancel_order", order_id=1003),
+        {"content": "Confirm"},
+        tool("request_refund", order_id=1004, reason="cold"),
+        {"content": "Confirm"},
+    )
+    monkeypatch.setattr(loop, "OpenAICompatibleClient", lambda: model)
+    first = asyncio.run(collect(response("Cancel 1003")))[-1][1]
+    asyncio.run(collect(response("Refund 1004 for cold food instead")))
+    monkeypatch.setattr(
+        loop, "OpenAICompatibleClient", lambda: pytest.fail("Decision called model")
+    )
+    stale = asyncio.run(collect(response("Yes", pending_action_id=first["pending_action_id"])))[-1][
+        1
+    ]
+    assert stale["actions"] == [] and "#1004" in stale["reply"]
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(Refund)) == 0
+        assert db.get(Order, 1003).status == OrderStatus.PLACED
+    result = asyncio.run(collect(response("Yes", pending_action_id=stale["pending_action_id"])))[
+        -1
+    ][1]
+    assert result["actions"][0]["result"]["data"]["order_id"] == 1004
+    assert result["pending_action_id"] is None

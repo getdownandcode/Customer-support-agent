@@ -6,10 +6,12 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from sqlalchemy import event, func, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -22,7 +24,7 @@ from app.rag.ingest import (
     ingest_policies,
     normalize_embeddings,
 )
-from app.rag.search import search_docs
+from app.rag.search import _search_postgres, search_docs
 
 POLICIES_DIR = Path(__file__).resolve().parent.parent / "docs" / "policies"
 DIMENSIONS = 384
@@ -278,7 +280,10 @@ def test_ingest_splits_every_policy_heading_and_stores_normalized_vectors(sessio
         )
         assert not row.content.startswith("##")
     cold = next(row for row in rows if row.section == "Cold food")
-    assert cold.content == "You get a flat Rs 50."
+    assert (
+        cold.content
+        == "You get a flat Rs 50 for cold food on delivered orders reported within 24 hours."
+    )
 
 
 def test_repeating_ingestion_uses_cache_and_does_not_duplicate(session: Session):
@@ -309,9 +314,7 @@ def test_changed_section_reembeds_only_that_section(session: Session, tmp_path: 
 
     refunds_path = policies / "refunds.md"
     refunds_path.write_text(
-        refunds_path.read_text(encoding="utf-8").replace(
-            "You get a flat Rs 50.", "You get a flat Rs 75 for cold food."
-        ),
+        refunds_path.read_text(encoding="utf-8").replace("Rs 50", "Rs 75"),
         encoding="utf-8",
     )
     count = ingest_policies(policies, session=session, embedder=embedder)
@@ -324,7 +327,10 @@ def test_changed_section_reembeds_only_that_section(session: Session, tmp_path: 
     assert "Rs 75" in sentences[0]
     after = {(row.source, row.section): row for row in _chunk_rows(session)}
     cold = after[("refunds.md", "Cold food")]
-    assert cold.content == "You get a flat Rs 75 for cold food."
+    assert (
+        cold.content
+        == "You get a flat Rs 75 for cold food on delivered orders reported within 24 hours."
+    )
     assert cold.embedding != before[("refunds.md", "Cold food")][2]
     for key, (row_id, content, embedding) in before.items():
         if key == ("refunds.md", "Cold food"):
@@ -421,9 +427,7 @@ def test_bad_embedding_response_rolls_back_replacement(
 
     refunds_path = policies / "refunds.md"
     refunds_path.write_text(
-        refunds_path.read_text(encoding="utf-8").replace(
-            "You get a flat Rs 50.", "You get a flat Rs 75."
-        ),
+        refunds_path.read_text(encoding="utf-8").replace("Rs 50", "Rs 75"),
         encoding="utf-8",
     )
     with pytest.raises(error_type):
@@ -578,6 +582,15 @@ def test_search_rejects_invalid_query_vector(session: Session):
             search_docs("cold food", session=session, embedder=embedder)
 
 
+def test_postgres_ranks_vectors_without_returning_them():
+    db = Mock(spec=Session)
+    db.execute.return_value.all.return_value = []
+    assert _search_postgres(db, _vector(d0=1.0), 4, "fixture-model") == []
+    query = db.execute.call_args.args[0]
+    assert list(query.selected_columns.keys()) == ["source", "section", "content", "distance"]
+    assert "<=>" in str(query.compile(dialect=postgresql.dialect()))
+
+
 def test_postgres_search_uses_pgvector_operator(session: Session, engine):
     if engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL-only pgvector search check")
@@ -585,20 +598,21 @@ def test_postgres_search_uses_pgvector_operator(session: Session, engine):
     ingest_policies(POLICIES_DIR, session=session, embedder=embedder)
     session.commit()
 
-    statements: list[str] = []
+    projections = []
 
-    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
-        statements.append(statement)
+    def capture(_conn, cursor, statement, _parameters, _context, _executemany):
+        if "<=>" in statement:
+            projections.append(tuple(column.name for column in cursor.description))
 
-    event.listen(engine, "before_cursor_execute", capture)
+    event.listen(engine, "after_cursor_execute", capture)
     try:
         results = search_docs("My food arrived cold", k=2, session=session, embedder=embedder)
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        event.remove(engine, "after_cursor_execute", capture)
 
     assert results[0].source == "refunds.md"
     assert results[0].section == "Cold food"
-    assert any("<=>" in statement for statement in statements)
+    assert projections == [("source", "section", "content", "distance")]
 
 
 def test_gemini_embedder_sends_batch_request_with_dimensions_and_headers():

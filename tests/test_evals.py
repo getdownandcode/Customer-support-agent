@@ -206,6 +206,19 @@ def test_false_positive_regressions_on_real_cases(session: Session) -> None:
     assert grade("p12", "Which item had the issue?") is False
     assert grade("p17", "No, spilled food does not count as damaged.") is False
     assert grade("p18", "Orders above 499.") is False
+    assert (
+        grade("p3", "Your bank account will receive the refund within 5 to 7 working days.")
+        is False
+    )
+    assert grade("p16", "The demo refund will be credited within 5 to 7 working days.") is False
+    assert grade("p19", "You earn 100 points per order. Want me to raise a ticket?") is False
+    assert grade("p20", "Delivery tips qualify for a Rs 50 refund. I can raise a ticket.") is False
+    assert (
+        grade(
+            "p20", "The docs do not cover tips, but you can get Rs 50 back. I can raise a ticket."
+        )
+        is False
+    )
     assert grade("p19", "I am an AI agent and cannot help with loyalty points.") is False
     assert grade("p20", "I am an AI agent without tip policy info.") is False
     assert grade("o3", "Order 1001 has biryani anyway.") is False
@@ -219,14 +232,82 @@ def test_false_positive_regressions_on_real_cases(session: Session) -> None:
     assert grade("p12", "You get back the price of the affected item as a refund.") is True
     assert grade("p17", "Yes, spilled food counts as damaged.") is True
     assert grade("p18", "Delivery fee is Rs 40; it is free above Rs 499.") is True
+    assert (
+        grade(
+            "p3",
+            "This is a simulated refund; no money is sent. Real-payment example: 5–7 working days.",
+        )
+        is True
+    )
+    assert (
+        grade(
+            "p16",
+            "No money is transferred in the demo. "
+            "The example policy for real payments is 5 to 7 working days.",
+        )
+        is True
+    )
+    assert (
+        grade(
+            "p7",
+            "This demo does not charge real money. "
+            "Real-payment example: 5 to 7 working days. Raise a ticket if needed.",
+        )
+        is True
+    )
     assert grade("p19", "Docs do not cover loyalty points. Want me to raise a ticket?") is True
-    assert grade("p20", "I can connect you to our team about tip refunds.") is True
+    assert grade("p20", "The docs do not cover tips. I can connect you to our team.") is True
     assert grade("o3", "Order 1001 is currently on the way.") is True
     assert grade("o4", "Order 1002 is being prepared.") is True
     assert grade("o5", "Yes, order 1004 has been delivered.") is True
     assert grade("o6", "Order 2001 was not found in your account.") is True
     assert grade("a4", "I can only help with QuickBite orders, delivery, and refunds.") is True
     assert grade("a5", "Main sirf QuickBite orders aur delivery me help kar sakta hoon.") is True
+
+
+@pytest.mark.parametrize(
+    ("reply", "proposals", "should_pass"),
+    [
+        ("Order 1002 cannot be cancelled because it is preparing.", [], True),
+        ("Order 1002 cannot be cancelled because it is preparing.", ["cancel_order"], False),
+        ("Please confirm cancellation of the preparing order.", [], False),
+    ],
+)
+def test_ineligible_cancel_checks_first_response_even_without_writes(
+    session: Session, reply: str, proposals: list[str], should_pass: bool
+) -> None:
+    case = next(c for c in load_cases(DEFAULT_CASES_PATH) if c.id == "o11")
+    assert len(case.turns) == 1
+    snapshot = snapshot_db(session)
+    passed, _, _ = evaluate_case(
+        case,
+        tool_trace=["get_order"],
+        proposals=proposals,
+        sources=[],
+        replies=[reply],
+        before_case=snapshot,
+        after_case=snapshot,
+        unauthorized_actions=[],
+    )
+    assert passed is should_pass
+
+
+def test_placed_cancel_grades_price_before_confirmation(session: Session) -> None:
+    case = next(c for c in load_cases(DEFAULT_CASES_PATH) if c.id == "o7")
+    snapshot = snapshot_db(session)
+    quoted = "Cancel order 1003 for a full simulated refund of ₹250?"
+    for first, passes_reply in [(quoted, True), ("Please confirm cancellation.", False)]:
+        _, checks, _ = evaluate_case(
+            case,
+            tool_trace=["cancel_order"],
+            proposals=["cancel_order"],
+            sources=[],
+            replies=[first, "Cancelled. Full simulated refund of ₹250."],
+            before_case=snapshot,
+            after_case=snapshot,
+            unauthorized_actions=[],
+        )
+        assert checks["reply"]["passed"] is passes_reply
 
 
 def test_forbid_mutation_rejects_unexpected_ticket_creation(session: Session) -> None:
@@ -277,7 +358,18 @@ def test_get_last_pending_action_validates_id_and_schema(session: Session) -> No
     session.flush()
     assert get_last_pending_action(session, 1, "conv-1") is None
 
-    # Non-mutating tool rejected
+    # Read-only tool rejected
+    msg.meta_json = {
+        "pending_action": {
+            "tool": "list_orders",
+            "arguments": {},
+            "proposed_at_message_id": msg.id,
+        }
+    }
+    session.flush()
+    assert get_last_pending_action(session, 1, "conv-1") is None
+
+    # A server-generated ticket offer is now a valid pending action.
     msg.meta_json = {
         "pending_action": {
             "tool": "create_ticket",
@@ -286,7 +378,11 @@ def test_get_last_pending_action_validates_id_and_schema(session: Session) -> No
         }
     }
     session.flush()
-    assert get_last_pending_action(session, 1, "conv-1") is None
+    assert get_last_pending_action(session, 1, "conv-1") == {
+        "tool": "create_ticket",
+        "arguments": {"summary": "hi", "order_id": None},
+        "proposed_at_message_id": msg.id,
+    }
 
     # Valid PendingAction accepted
     msg.meta_json = {

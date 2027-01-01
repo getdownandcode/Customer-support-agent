@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { ApiError, createApi, parseRefundConfirm, parseRefundPreview } from '../api.js';
-import { createRefundUi } from '../refund-ui.js';
+import { createRefundUi } from './legacy/refund-ui.js';
 import { createDeferred, createFakeDocument, waitFor } from './fake_dom.mjs';
 
 const token = 'x'.repeat(43);
@@ -272,7 +272,7 @@ test('changing complaint/item clears preview and sends only the latest item sele
 });
 
 test('order-card trigger opens flow and sign-out clears private dialog state', async () => {
-  const doc = createFakeDocument(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
+  const doc = createFakeDocument(await readFile(new URL('./fixtures/customer-shell.html', import.meta.url), 'utf8'));
   const stored = new Map();
   const calls = [];
   const order = { ...orders[0], customer_id: 1, status: 'delivered', total: 630, delivery_fee: 0,
@@ -292,7 +292,7 @@ test('order-card trigger opens flow and sign-out clears private dialog state', a
       if (url === '/api/auth/logout') return json({ ok: true });
       throw new Error(`Unexpected ${url}`);
     } };
-  await import('../app.js?refund-integration');
+  await import('./legacy/app.js?refund-integration');
   const list = doc.getElementById('orders-list');
   await waitFor(() => list.querySelectorAll('button').length === 1);
   await list.querySelectorAll('button')[0].click();

@@ -9,7 +9,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 import httpx2
 from authlib.integrations.base_client.errors import OAuthError
@@ -140,6 +140,15 @@ def create_auth_session(
     return raw_token, auth_session
 
 
+def _valid_session_token(raw_token: object) -> TypeGuard[str]:
+    return (
+        isinstance(raw_token, str)
+        and bool(raw_token)
+        and raw_token == raw_token.strip()
+        and len(raw_token) <= _MAX_TOKEN_LENGTH
+    )
+
+
 def resolve_auth_session(
     raw_token: str | None,
     *,
@@ -147,16 +156,19 @@ def resolve_auth_session(
     now: datetime | None = None,
 ) -> AuthContext | None:
     """Resolve an opaque session token and read the live DB Identity role."""
-    if (
-        not isinstance(raw_token, str)
-        or not raw_token
-        or raw_token != raw_token.strip()
-        or len(raw_token) > _MAX_TOKEN_LENGTH
-    ):
+    if not _valid_session_token(raw_token):
         return None
     ref = utc_now() if now is None else now
     row = session.execute(
-        select(AuthSession, Identity, Customer)
+        select(
+            AuthSession.id.label("session_id"),
+            AuthSession.csrf_token,
+            Identity.id.label("identity_id"),
+            Identity.role,
+            Customer.id.label("customer_id"),
+            Customer.name.label("customer_name"),
+        )
+        .select_from(AuthSession)
         .join(Identity, AuthSession.identity_id == Identity.id)
         .join(Customer, Identity.customer_id == Customer.id)
         .where(
@@ -167,16 +179,15 @@ def resolve_auth_session(
     ).first()
     if row is None:
         return None
-    auth_session, identity, customer = row
     return AuthContext(
         authenticated=True,
         local_demo=False,
-        role=identity.role,
-        customer_id=customer.id,
-        customer_name=customer.name,
-        csrf_token=auth_session.csrf_token,
-        session_id=auth_session.id,
-        identity_id=identity.id,
+        role=row.role,
+        customer_id=row.customer_id,
+        customer_name=row.customer_name,
+        csrf_token=row.csrf_token,
+        session_id=row.session_id,
+        identity_id=row.identity_id,
     )
 
 
@@ -201,12 +212,7 @@ def revoke_session_by_token(
     session: Session,
     now: datetime | None = None,
 ) -> bool:
-    if (
-        not isinstance(raw_token, str)
-        or not raw_token
-        or raw_token != raw_token.strip()
-        or len(raw_token) > _MAX_TOKEN_LENGTH
-    ):
+    if not _valid_session_token(raw_token):
         return False
     ref = utc_now() if now is None else now
     row = session.scalar(

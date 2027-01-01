@@ -1,8 +1,8 @@
-import { ApiError } from './api.js';
+import { ApiError } from '../../api.js';
 import { requestHref } from './requests-ui.js';
-import { createSingleFlight } from './core.js';
-import { createEl, replaceChildren } from './dom.js';
-import { authErrorCopy, formatRs, refundReasonLabel } from './view-models.js';
+import { createSingleFlight } from '../../core.js';
+import { createEl, replaceChildren } from '../../dom.js';
+import { authErrorCopy, formatRs, refundReasonLabel } from '../../view-models.js';
 
 const REASONS = ['missing', 'wrong', 'damaged', 'cold', 'late', 'not_arrived'];
 const ITEM_REASONS = new Set(['missing', 'wrong', 'damaged']);

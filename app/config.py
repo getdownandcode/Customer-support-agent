@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite"
     vercel: bool = False
     local_demo_mode: bool = False
+    showcase_enabled: bool = False
     # Deprecated: retained for backwards-compatible env parsing only. Never used for hosted auth.
     demo_access_password: SecretStr = SecretStr("")
     public_base_url: str = ""

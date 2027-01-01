@@ -28,6 +28,9 @@ package = false
 [tool.vercel]
 entrypoint = "app.main:app"
 
+[tool.vercel.scripts]
+build = "npm ci --prefix web --no-audit --no-fund && npm --prefix web run build"
+
 [tool.vercel.fastapi.static]
 # All files pass through the server authorization guard, including /admin.html.
 cdn = false

@@ -22,6 +22,7 @@ from app.services.auth import (
     SESSION_COOKIE_PATH,
     AuthConfigurationError,
     OIDCProviderError,
+    anonymous_context,
     build_oidc_client,
     consume_login_state,
     create_auth_session,
@@ -81,15 +82,7 @@ def auth_me(request: Request) -> JSONResponse:
         not configured or settings.session_cookie_name() not in request.cookies
     ):
         return JSONResponse(
-            {
-                "authenticated": False,
-                "local_demo": False,
-                "role": None,
-                "customer": None,
-                "csrf_token": None,
-                "login_url": "/auth/login",
-                "auth_configured": configured,
-            },
+            anonymous_context().to_me_payload(auth_configured=configured),
             headers=NO_STORE_HEADERS,
         )
     try:

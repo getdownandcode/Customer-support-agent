@@ -1,9 +1,9 @@
 # Architecture
 
 QuickBite is one synchronous FastAPI app and one PostgreSQL/pgvector database.
-Plain HTML/CSS/JS pages use JSON endpoints from the same origin. Chat and embeddings
-run through hosted APIs; no agent framework, local models, frontend build, queue or
-separate vector service is required.
+The React frontend uses JavaScript and Vite to build static customer and staff pages.
+FastAPI serves the build and JSON/SSE endpoints on the same origin. Chat and embeddings run
+through hosted APIs; no agent framework, local models, Redis, separate Node runtime or vector service.
 
 ## Components
 
@@ -21,7 +21,8 @@ separate vector service is required.
 | `app/models.py`, `schemas.py`, `db.py` | Storage constraints, JSON contracts, migrations and transactions |
 | `migrations/`, `alembic.ini` | Versioned explicit-schema migrations and legacy baseline adoption |
 | `app/services/identity.py` | Verified identity mapping and explicit staff provisioning |
-| `web/` | Chat/orders and admin controllers, text-only DOM rendering |
+| `web/react/` | Customer chat, orders/refunds, requests/updates and staff React components |
+| `web/api.js`, `core.js`, `markdown.js` | Typed-by-contract API transport, recovery helpers and safe text rendering |
 | `scripts/seed.py` | Relative-time demo reset; preserves policy chunks; resyncs customer sequence |
 | `scripts/provision_identity.py` | Terminal-only identity linking and staff grant/revoke |
 | `scripts/prepare_vercel.py` | Explicit hosted setup, migrations, empty-only seed, index and read-only check |
@@ -63,7 +64,9 @@ server generates confirmation text for the stored arguments; inline claims that 
 user already confirmed cannot authorize the first turn.
 
 Each attempted tool execution counts toward a maximum of five per turn, including
-invalid arguments and failed tools. Exhaustion creates one handoff ticket. Tools
+invalid arguments and failed tools. Exhaustion stops without creating an unsolicited ticket.
+Explicit requests for a human agent or ticket can create one ticket; ambiguous requests use
+the same pending-confirmation path as other actions. Tools
 return recoverable errors to the model; fatal DB/provider failures abort the HTTP
 transaction. Opaque provider tool-call metadata is preserved within the model
 exchange and is excluded from chat output and persisted message metadata.
@@ -184,7 +187,7 @@ status, public explanation, private-note field and UTC time. Services append eve
 under their existing mutation locks/transactions, shared by chat and guided flows.
 No events are fabricated during migration. Tracking uses a customer-scoped union
 for deterministic keyset pages and a single joined statement for consistent detail
-status/history. Explicit public DTOs exclude private notes. The plain-JS request
+status/history. Explicit public DTOs exclude private notes. The React request
 section shares the app's session lifecycle, restores detail links on reload, and
 refreshes after committed/reconciled actions. No provider or background worker is
 involved.

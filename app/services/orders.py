@@ -78,33 +78,54 @@ def _existing_refund_conflict(order: Order, existing_refund: Refund) -> Result:
     )
 
 
+def _cancellation_refusal(db: Session, order: Order) -> Result | None:
+    if order.status != OrderStatus.PLACED:
+        status = order.status.value
+        if order.status == OrderStatus.CANCELLED:
+            message = f"Order {order.id} is already cancelled."
+        else:
+            label = status.replace("_", " ")
+            message = f"Order {order.id} cannot be cancelled because it is already {label}."
+        return Result(ok=False, message=message, data={"order_id": order.id, "status": status})
+    existing_refund = db.scalar(select(Refund).where(Refund.order_id == order.id))
+    return _existing_refund_conflict(order, existing_refund) if existing_refund else None
+
+
+def check_cancellation(
+    customer_id: int,
+    order_id: int,
+    *,
+    session: Session | None = None,
+    for_update: bool = False,
+) -> Result:
+    """Read-only eligibility, shared with the locked cancellation execution."""
+    with session_scope(session) as db:
+        order = _get_owned_order(db, customer_id, order_id, for_update=for_update)
+        if order is None:
+            return Result(ok=False, message="Order not found.", data={})
+        if refusal := _cancellation_refusal(db, order):
+            return refusal
+        return Result(
+            ok=True,
+            message=f"Order #{order.id} is eligible for cancellation with a full simulated "
+            f"refund of ₹{order.total:,}.",
+            data={
+                "order_id": order.id,
+                "amount": order.total,
+                "status": order.status.value,
+                "signature": {"outcome": "cancel", "amount": order.total},
+            },
+        )
+
+
 def cancel_order(customer_id: int, order_id: int, *, session: Session | None = None) -> Result:
     """Atomically cancel a placed order and create its full approved refund."""
     with session_scope(session) as db:
         order = _get_owned_order(db, customer_id, order_id, for_update=True)
         if order is None:
             return Result(ok=False, message="Order not found.", data={})
-
-        if order.status == OrderStatus.CANCELLED:
-            return Result(
-                ok=False,
-                message=f"Order {order.id} is already cancelled.",
-                data={"order_id": order.id, "status": order.status.value},
-            )
-
-        if order.status != OrderStatus.PLACED:
-            status_label = order.status.value.replace("_", " ")
-            return Result(
-                ok=False,
-                message=(
-                    f"Order {order.id} cannot be cancelled because it is already {status_label}."
-                ),
-                data={"order_id": order.id, "status": order.status.value},
-            )
-
-        existing_refund = db.scalar(select(Refund).where(Refund.order_id == order.id))
-        if existing_refund is not None:
-            return _existing_refund_conflict(order, existing_refund)
+        if refusal := _cancellation_refusal(db, order):
+            return refusal
 
         refund = Refund(
             order_id=order.id,

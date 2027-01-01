@@ -2,8 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 
-from app.api.dependencies import CustomerDep, SessionDep, require_csrf
-from app.api.requests import require_tracking_session
+from app.api.dependencies import CustomerDep, SessionDep, require_csrf, require_tracking_session
 from app.schemas import NotificationPage, NotificationRead
 from app.services.auth import NO_STORE_HEADERS
 from app.services.notifications import (

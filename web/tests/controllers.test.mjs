@@ -74,7 +74,7 @@ async function loadController({
   storageThrows = false,
   authMe = localDemoAuthMe,
 }) {
-  const html = await readFile(path.join(webRoot, htmlFile), 'utf8');
+  const html = await readFile(path.join(webRoot, htmlFile === 'index.html' ? 'tests/fixtures/customer-shell.html' : 'tests/fixtures/admin-shell.html'), 'utf8');
   const document = createFakeDocument(html);
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
@@ -111,7 +111,7 @@ async function loadController({
   }
   globalThis.window = window;
   globalThis.document = document;
-  const moduleUrl = `${pathToFileURL(path.join(webRoot, script)).href}?controller=${caseId}`;
+  const moduleUrl = `${pathToFileURL(path.join(webRoot, 'tests/legacy', script)).href}?controller=${caseId}`;
   await import(moduleUrl);
   return { document, calls, localStorage };
 }

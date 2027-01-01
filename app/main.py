@@ -21,7 +21,7 @@ from app.rag.ingest import EmbeddingError, ingest_policies
 from app.services.auth import NO_STORE_HEADERS
 
 logger = logging.getLogger(__name__)
-WEB_DIR = PROJECT_ROOT / "web"
+WEB_DIR = PROJECT_ROOT / "web" / "dist"
 
 
 class WebFiles(StaticFiles):
@@ -108,7 +108,7 @@ def create_app() -> FastAPI:
             headers=NO_STORE_HEADERS,
         )
 
-    app.mount("/", WebFiles(directory=WEB_DIR, html=True), name="web")
+    app.mount("/", WebFiles(directory=WEB_DIR, html=True, check_dir=False), name="web")
     return app
 
 

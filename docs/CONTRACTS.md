@@ -75,17 +75,25 @@ to the orchestrator instead of editing files outside their ownership.
 - Tool schema names equal interface function names. Exclude `customer_id`, amounts,
   approval status and admin functions from model-controlled arguments. Reject unexpected
   arguments. Add the server's customer ID at execution time, even for tickets.
-- Return a `ChatResponse` with `reply`, `sources: list[Source]`, and
-  `actions: list[Action]`. An Action is `{tool, result: {ok, message, data}}`.
+- Return a `ChatResponse` with `reply`, `sources: list[Source]`,
+  `actions: list[Action]`, and nullable `pending_action_id`. An Action is `{tool, result: {ok, message, data}}`.
 - Persist user and assistant turns in `messages`, scoped by customer and conversation.
   Assistant `meta_json` contains `sources`, `actions` and `pending_action` (or null).
   `pending_action` follows the `PendingAction` schema and is server-generated.
 - Ask for confirmation without executing a cancellation/refund. Only an explicit
-  affirmative in a **later user turn** can execute the exact stored proposal. The LLM
+  affirmative in a **later user turn**, bound to the displayed `pending_action_id`,
+  can execute the exact stored proposal. Compare IDs under the conversation lock. The LLM
   cannot grant confirmation, change its arguments or synthesize an earlier user turn.
-  Reject/clear pending actions on denial or replacement. Preserve state over reloads.
+  A matching denial clears the pending action. A stale or missing decision ID never
+  executes or cancels a newer proposal: return no actions and re-present the current
+  request for a fresh decision. If none remains, ask the user to describe their request.
+  Ordinary replacement turns clear the old proposal. Preserve state over reloads.
+- Ticket creation requires an explicit customer request for a ticket or human agent.
+  Ambiguous offers use the same server-generated pending action and confirmation flow;
+  multiple tool calls in one turn cannot create duplicate tickets.
 - Count each individual attempted tool execution toward the five-call limit, including
-  invalid tools and tool errors. Exhaustion creates one ticket and ends the turn.
+  invalid tools and tool errors. Exhaustion stops with a continuation hint and never creates
+  an unsolicited ticket. Existing confirmed service handoffs remain valid.
 - Tool errors return `Result` to the model. Enforce the budget even for parallel
   tool-call batches. Unsupported policies offer a ticket; off-topic requests are declined.
 - Ground citations in actual retrieved chunks; do not trust model-invented source metadata.
@@ -95,9 +103,16 @@ to the orchestrator instead of editing files outside their ownership.
 
 - Demo customer is always server-configured ID 1. Admin is local demo only.
 - `GET /api/orders` -> JSON array of `OrderOut` (newest first).
-- `POST /api/chat` -> `ChatResponse`; request is `{conversation_id, message}`.
+- `POST /api/chat` -> `ChatResponse`; request is
+  `{conversation_id, message, pending_action_id?}`. IDs are positive integers.
+  Clients echo the ID from the proposal they actually displayed, not a new history
+  lookup at send time. Responses include `pending_action_id` (null without a proposal).
+  Older clients may still omit this field for ordinary chat, but unbound Yes/No is
+  intentionally fail-closed. They must upgrade to send the proposal ID for decisions.
 - `GET /api/chat/{conversation_id}` -> array of `MessageOut` in ascending ID order.
-  Use assistant `meta_json.sources/actions` to restore source/action displays.
+  Use assistant `meta_json.sources/actions` to restore source/action displays. Restore
+  the last assistant proposal ID from `meta_json.pending_action.proposed_at_message_id`.
+  Never silently replay a confirmation after a stale response or failed connection.
 - `GET /api/admin/refunds` -> array of pending `RefundOut`.
 - `POST /api/admin/refunds/{id}` with `{decision: "approved" | "rejected"}` -> `Result`.
 - `GET /api/admin/tickets` -> array of open `TicketOut`.
@@ -105,7 +120,7 @@ to the orchestrator instead of editing files outside their ownership.
   The UI checks HTTP status and renders all content as text, never unsanitized HTML.
 - UI owns a stable conversation ID in localStorage, reloads server history, prevents
   duplicate submissions, refreshes orders after actions, and implements loading/error states.
-- UI uses plain HTML/CSS/JS with local assets. Add a runnable mock API check under
+- UI uses React JavaScript built with Vite and local assets. Add a runnable mock API check under
   `web/` without requiring real backend endpoints. Do not edit backend files.
 
 ## Identity mapping (QB-001 part 1)
@@ -154,6 +169,12 @@ to the orchestrator instead of editing files outside their ownership.
   `POST /api/chat/stream`, `POST /api/auth/logout`, `POST /api/admin/refunds/{id}`)
   must include the session's `X-CSRF-Token` header; missing/mismatched tokens
   return `403` before mutation or SSE streaming starts.
+- Customer tracking GETs (`/api/orders`, `/api/orders/showcase`,
+  `/api/chat/{conversation_id}`, `/api/requests` and its details, and
+  `/api/notifications`) require the same session's `X-CSRF-Token` from
+  `/api/auth/me`; missing/stale tokens return `401` with `Cache-Control: no-store`.
+  Refresh the session; pre-upgrade browser clients must reload the full page.
+  Explicit local demo mode needs no token.
 - All customer JSON/SSE endpoints require an authenticated session (or explicit
   local demo mode) and are scoped strictly to the session's live DB `customer_id`.
 - All `/api/admin/*` routes and `/admin`, `/admin.html`, `/admin.js` (plus

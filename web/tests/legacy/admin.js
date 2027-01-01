@@ -1,7 +1,7 @@
-import { ApiError, createApi } from './api.js';
+import { ApiError, createApi } from '../../api.js';
 import { createAuthUi } from './auth-ui.js';
-import { createSingleFlight, submitRefundDecision } from './core.js';
-import { createEl, replaceChildren } from './dom.js';
+import { createSingleFlight, submitRefundDecision } from '../../core.js';
+import { createEl, replaceChildren } from '../../dom.js';
 import { createInboxUi } from './inbox-ui.js';
 import {
   authErrorCopy,
@@ -9,7 +9,7 @@ import {
   formatRs,
   refundReasonLabel,
   refundStatusLabel,
-} from './view-models.js';
+} from '../../view-models.js';
 
 const api = createApi((...args) => window.fetch(...args));
 const decisionGate = createSingleFlight();

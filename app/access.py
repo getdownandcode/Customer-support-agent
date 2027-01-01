@@ -26,6 +26,7 @@ from app.services.auth import (
 )
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_CUSTOMER_API_ROOTS = ("api/refunds", "api/orders", "api/chat")
 _MAX_UNQUOTE_PASSES = 6
 
 
@@ -72,13 +73,8 @@ def _route_policy(scope: Scope) -> tuple[str | None, bool]:
     for normalized in normalized_paths:
         if normalized == "api/auth/logout":
             return "authenticated", False
-        if (
-            normalized == "api/refunds"
-            or normalized.startswith("api/refunds/")
-            or normalized == "api/orders"
-            or normalized.startswith("api/orders/")
-            or normalized == "api/chat"
-            or normalized.startswith("api/chat/")
+        if any(
+            normalized == root or normalized.startswith(root + "/") for root in _CUSTOMER_API_ROOTS
         ):
             return "customer", False
     return None, False

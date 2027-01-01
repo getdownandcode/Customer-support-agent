@@ -15,9 +15,10 @@ from sqlalchemy.exc import (
 from sqlalchemy.orm import Session
 
 from app.rag import search as rag_search
-from app.schemas import OrderOut, Result, Source, TicketOut
+from app.schemas import OrderOut, RequestKind, RequestStatus, Result, Source, TicketOut
 from app.services import orders as orders_service
 from app.services import refunds as refunds_service
+from app.services import requests as requests_service
 from app.services import tickets as tickets_service
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,18 @@ class GetOrderArgs(_StrictArgs):
     order_id: int = Field(ge=1)
 
 
+class ListRequestsArgs(_StrictArgs):
+    kind: RequestKind | None = None
+    filter_status: RequestStatus | None = None
+    limit: int = Field(default=5, ge=1, le=10)
+    cursor: str | None = Field(default=None, min_length=1, max_length=512)
+
+
+class GetRequestArgs(_StrictArgs):
+    kind: RequestKind
+    request_id: int = Field(ge=1, le=2_147_483_647)
+
+
 class CancelOrderArgs(_StrictArgs):
     order_id: int = Field(ge=1)
 
@@ -103,6 +116,8 @@ TOOL_ARG_MODELS: dict[str, type[_StrictArgs]] = {
     "search_docs": SearchDocsArgs,
     "list_orders": ListOrdersArgs,
     "get_order": GetOrderArgs,
+    "list_requests": ListRequestsArgs,
+    "get_request": GetRequestArgs,
     "cancel_order": CancelOrderArgs,
     "request_refund": RequestRefundArgs,
     "create_ticket": CreateTicketArgs,
@@ -112,6 +127,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "search_docs": "Search QuickBite policy documents for relevant sections.",
     "list_orders": "List the current customer's orders, newest first.",
     "get_order": "Get details for one order belonging to the current customer.",
+    "list_requests": (
+        "Read this customer's existing refunds and tickets, newest first. "
+        "Use next_cursor with unchanged filters for the next page."
+    ),
+    "get_request": (
+        "Read the recorded status, latest events and public replies for one existing "
+        "refund or support ticket. Use its request ID, not the order ID."
+    ),
     "cancel_order": (
         "Propose cancelling an order. Requires explicit user confirmation "
         "in a subsequent turn before the backend executes it."
@@ -223,6 +246,8 @@ def _dispatch_tool(
     session: Session,
     conversation_id: str | None = None,
     origin_message_id: int | None = None,
+    preflight: bool = False,
+    lock_order: bool = False,
 ) -> tuple[Result, list[Source]]:
     if tool_name == "search_docs":
         assert isinstance(validated_args, SearchDocsArgs)
@@ -246,7 +271,7 @@ def _dispatch_tool(
             Result(
                 ok=True,
                 message=f"Found {len(serialized)} orders.",
-                data={"orders": serialized},
+                data={"orders": serialized, "currency": "INR"},
             ),
             [],
         )
@@ -259,13 +284,47 @@ def _dispatch_tool(
             Result(
                 ok=True,
                 message=f"Loaded order {order_data['id']}.",
-                data={"order": order_data},
+                data={"order": order_data, "currency": "INR"},
             ),
             [],
         )
 
+    if tool_name == "list_requests":
+        assert isinstance(validated_args, ListRequestsArgs)
+        page = requests_service.list_requests(
+            customer_id,
+            kind=validated_args.kind,
+            status=validated_args.filter_status,
+            cursor=validated_args.cursor,
+            limit=validated_args.limit,
+            session=session,
+        )
+        data = page.model_dump(mode="json")
+        data["lookup"] = validated_args.model_dump(mode="json")
+        if validated_args.kind == "refund" or any(record.kind == "refund" for record in page.items):
+            data.update(currency="INR", simulated_refunds=True)
+        return Result(ok=True, message="Loaded request page.", data=data), []
+
+    if tool_name == "get_request":
+        assert isinstance(validated_args, GetRequestArgs)
+        detail = requests_service.get_request(
+            customer_id, validated_args.kind, validated_args.request_id, session=session
+        )
+        # Cap context for long threads. Tell the model exactly what the preview omits.
+        data = detail.model_dump(mode="json", exclude={"events", "replies"})
+        for key, records in (("events", detail.events), ("replies", detail.replies)):
+            data[key] = [entry.model_dump(mode="json") for entry in records[-3:]]
+            data[f"earlier_{key}_omitted"] = max(0, len(records) - 3)
+        if detail.kind == "refund":
+            data.update(currency="INR", simulated_refunds=True)
+        return Result(ok=True, message="Loaded request.", data=data), []
+
     if tool_name == "cancel_order":
         assert isinstance(validated_args, CancelOrderArgs)
+        if preflight:
+            return orders_service.check_cancellation(
+                customer_id, validated_args.order_id, session=session, for_update=lock_order
+            ), []
         raw_result = orders_service.cancel_order(
             customer_id, validated_args.order_id, session=session
         )
@@ -273,6 +332,15 @@ def _dispatch_tool(
 
     if tool_name == "request_refund":
         assert isinstance(validated_args, RequestRefundArgs)
+        if preflight:
+            return refunds_service.check_refund_eligibility(
+                customer_id,
+                validated_args.order_id,
+                validated_args.reason,
+                validated_args.item_ids,
+                session=session,
+                for_update=lock_order,
+            ), []
         result = Result.model_validate(
             refunds_service.request_refund(
                 customer_id,
@@ -334,8 +402,12 @@ def execute_tool(
     session: Session,
     conversation_id: str | None = None,
     origin_message_id: int | None = None,
+    preflight: bool = False,
+    lock_order: bool = False,
 ) -> tuple[Result, list[Source]]:
-    """Execute one validated tool inside a savepoint with server-injected customer_id."""
+    """Execute a tool, or read-only preflight for a proposed cancellation/refund."""
+    if preflight and tool_name not in MUTATING_TOOLS:
+        raise ValueError("Preflight only supports cancellation or refund.")
     try:
         with session.begin_nested():
             return _dispatch_tool(
@@ -345,7 +417,19 @@ def execute_tool(
                 session=session,
                 conversation_id=conversation_id,
                 origin_message_id=origin_message_id,
+                preflight=preflight,
+                lock_order=lock_order,
             )
+    except requests_service.RequestNotFoundError:
+        # The requested kind is known even when the record is absent or belongs to someone else.
+        data = {"error": "request_not_found"}
+        if isinstance(validated_args, GetRequestArgs) and validated_args.kind == "refund":
+            data["simulated_refunds"] = True
+        return Result(ok=False, message="Request not found.", data=data), []
+    except requests_service.InvalidCursorError:
+        return Result(
+            ok=False, message="Invalid request cursor.", data={"error": "invalid_cursor"}
+        ), []
     except orders_service.OrderNotFoundError:
         order_id = getattr(validated_args, "order_id", None)
         label = f"Order {order_id}" if order_id is not None else "Requested order"
@@ -353,14 +437,15 @@ def execute_tool(
             Result(
                 ok=False,
                 message=f"{label} was not found.",
-                data={"error": "order_not_found"},
+                data={"error": "order_not_found", "order_id": order_id},
             ),
             [],
         )
     except FATAL_DB_ERRORS:
         raise
-    except RECOVERABLE_DB_ERRORS + TOOL_RUNTIME_ERRORS:
-        logger.exception("Tool '%s' failed while serving customer %s", tool_name, customer_id)
+    except RECOVERABLE_DB_ERRORS + TOOL_RUNTIME_ERRORS as error:
+        # SQLAlchemy exceptions can include bound customer text; log the class only.
+        logger.warning("Tool '%s' failed (%s).", tool_name, type(error).__name__)
         return (
             Result(
                 ok=False,

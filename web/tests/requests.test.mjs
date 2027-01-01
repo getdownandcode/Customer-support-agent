@@ -3,11 +3,11 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { ApiError, createApi, parseRequestDetail, parseRequestPage } from '../api.js';
-import { createRequestsUi, requestHref } from '../requests-ui.js';
+import { createRequestsUi, requestHref } from './legacy/requests-ui.js';
 import { actionView } from '../view-models.js';
 import { createDeferred, createFakeDocument, waitFor } from './fake_dom.mjs';
 
-const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+const html = await readFile(new URL('./fixtures/customer-shell.html', import.meta.url), 'utf8');
 const refund = { kind: 'refund', id: 4, order_id: 1004, amount: 450, reason: 'wrong',
   status: 'pending', created_at: '2027-01-01T01:00:00Z' };
 const ticket = { kind: 'ticket', id: 5, order_id: null, amount: null, reason: '<img onerror=alert(1)>',

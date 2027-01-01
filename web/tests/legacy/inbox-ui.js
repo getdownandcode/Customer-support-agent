@@ -1,6 +1,6 @@
-import { ApiError } from './api.js';
-import { createEl, replaceChildren } from './dom.js';
-import { formatDateTime, formatRs, orderStatusLabel } from './view-models.js';
+import { ApiError } from '../../api.js';
+import { createEl, replaceChildren } from '../../dom.js';
+import { formatDateTime, formatRs, orderStatusLabel } from '../../view-models.js';
 
 const statusLabel = (status) => (status === 'closed' ? 'Resolved' : 'Open');
 
