@@ -313,6 +313,7 @@ def test_api_inbox_customer_replies_privacy_filters_and_summary_outage(client, m
     )
     summary = client.post(f"/api/admin/support/tickets/{ticket_id}/summary")
     assert summary.status_code == 200
+    assert summary.headers["cache-control"] == "no-store"
     assert summary.json()["generated"] is True and "AI-generated" in summary.json()["label"]
 
     def unavailable(*_args, **_kwargs):
@@ -536,30 +537,125 @@ def test_migration_0006_preserves_legacy_ticket_and_downgrades(session, engine):
     session.close()
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
-    with engine.begin() as conn:
-        cfg.attributes["connection"] = conn
-        command.downgrade(cfg, "0005_request_events")
+    with pytest.raises(RuntimeError, match="Refusing reopened"):
+        with engine.begin() as conn:
+            cfg.attributes["connection"] = conn
+            command.downgrade(cfg, "0005_request_events")
     with Session(engine) as db:
         kinds = db.scalars(
             select(RequestEvent.kind)
             .where(RequestEvent.ticket_id == reopened_ticket_id)
             .order_by(RequestEvent.id)
         ).all()
-        assert kinds == ["created", "closed"]
-        assert db.scalar(select(Ticket.status).where(Ticket.id == reopened_ticket_id)) == "open"
-    with engine.begin() as conn:
-        cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "head")
-    with Session(engine) as db:
-        detail = get_staff_ticket(ticket_id, session=db)
-        assert detail.legacy_context and detail.origin_conversation_id is None
+        assert kinds == ["created", "closed", "reopened"]
+        assert db.get(Ticket, reopened_ticket_id).status == "open"
         add_staff_reply(ticket_id, "kept", session=db)
         db.commit()
+    with pytest.raises(RuntimeError, match="Refusing populated"):
+        with engine.begin() as conn:
+            cfg.attributes["connection"] = conn
+            command.downgrade(cfg, "0005_request_events")
     with engine.begin() as conn:
         cfg.attributes["connection"] = conn
-        command.downgrade(cfg, "0005_request_events")
-        schema = (conn.get_execution_options().get("schema_translate_map") or {}).get(None)
-        names = inspect(conn).get_table_names(schema=schema)
-        assert "ticket_messages" not in names and "tickets" in names
-        assert conn.scalar(select(Ticket.summary).where(Ticket.id == ticket_id)) == "Legacy ticket"
         command.upgrade(cfg, "head")
+        schema = (conn.get_execution_options().get("schema_translate_map") or {}).get(None)
+        assert "ticket_messages" in inspect(conn).get_table_names(schema=schema)
+    with Session(engine) as db:
+        assert get_staff_ticket(ticket_id, session=db).thread[0].body == "kept"
+
+
+def test_colliding_conversations_and_pagination(session, reference_time):
+    messages = [
+        Message(customer_id=c, conversation_id="collision", role="user", content=str(c))
+        for c in (1, 2)
+    ]
+    session.add_all(messages)
+    session.flush()
+    for message in messages:
+        ticket = create_ticket(
+            message.customer_id,
+            "help",
+            conversation_id="collision",
+            origin_message_id=message.id,
+            session=session,
+        )
+        detail = get_staff_ticket(ticket.id, session=session)
+        assert not detail.legacy_context
+        assert [m.content for m in detail.conversation_messages] == [str(message.customer_id)]
+    for _ in range(105):
+        queued = create_ticket(1, "queued", session=session)
+        queued.created_at = reference_time
+    first = list_staff_inbox(session=session)
+    second = list_staff_inbox(before_id=first[-1].id, session=session)
+    ids = [r.id for r in first + second]
+    assert len(ids) == len(set(ids)) == 107
+
+
+def test_summary_releases_read_transaction_and_limits_public_input(session):
+    message = Message(customer_id=1, conversation_id="summary-bound", role="user", content="owned")
+    session.add(message)
+    session.flush()
+    ticket = create_ticket(
+        1, "help", conversation_id="summary-bound", origin_message_id=message.id, session=session
+    )
+    for i in range(45):
+        session.add(
+            Message(customer_id=1, conversation_id="summary-bound", role="user", content=f"text{i}")
+        )
+        add_staff_reply(ticket.id, f"public{i}", session=session)
+        add_staff_reply(ticket.id, "PRIVATE-NEVER", private=True, session=session)
+    session.commit()
+    ticket_id = ticket.id
+
+    class Provider:
+        def complete(self, messages, tools):
+            assert not session.in_transaction()
+            assert "PRIVATE-NEVER" not in str(messages)
+            prompt = messages[-1]["content"]
+            assert "user: text0\n" not in prompt
+            assert "staff: public0\n" not in prompt
+            assert "user: text25\n" in prompt and "user: text44" in prompt
+            assert "staff: public25\n" in prompt and "staff: public44" in prompt
+            return {"content": "Bounded summary"}
+
+    assert generate_ticket_summary(ticket_id, session=session, llm=Provider(), release_session=True)
+
+
+def test_claim_file_sqlite_is_atomic(tmp_path):
+    from sqlalchemy import create_engine
+
+    from app.db import init_db
+    from scripts.seed import seed_data
+
+    target = create_engine(f"sqlite:///{tmp_path / 'claims.db'}", connect_args={"timeout": 10})
+    init_db(target)
+    with Session(target) as db, db.begin():
+        seed_data(db)
+        key = create_ticket(1, "claim race", session=db).id
+    gate = Barrier(2)
+
+    def claim():
+        with Session(target) as db, db.begin():
+            gate.wait(timeout=5)
+            return claim_ticket(key, session=db).ok
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(claim) for _ in range(2)]
+        assert sorted(f.result(timeout=15) for f in futures) == [False, True]
+    target.dispose()
+
+
+def test_support_success_no_store_and_reopen_rollback(client, session, monkeypatch):
+    ticket = create_ticket(1, "rollback", session=session)
+    session.commit()
+    key = ticket.id
+    close_ticket(key, session=session)
+    reopen_ticket(key, session=session)
+    session.rollback()
+    assert get_request(1, "ticket", key, session=session).status == "open"
+    assert [e.kind for e in get_request(1, "ticket", key, session=session).events] == ["created"]
+    response = client.post(f"/api/admin/support/tickets/{key}/notes", json={"body": "private"})
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    monkeypatch.setattr(support_api, "generate_ticket_summary", lambda *a, **kw: "Summary")
+    response = client.post(f"/api/admin/support/tickets/{key}/summary")
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"

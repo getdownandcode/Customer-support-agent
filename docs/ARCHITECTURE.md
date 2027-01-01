@@ -196,9 +196,9 @@ separately from agent `messages`, so staff text never enters model context or
 refund confirmation state. Tickets link to the originating conversation/message
 only after server-side customer ownership checks; legacy tickets keep null linkage
 and show `legacy_context`. Staff inbox routes live under `/api/admin/support/`
-and require live staff authorization plus CSRF on writes. Claim uses a ticket row
-lock and returns 409 to the loser; replies, notes, resolve and reopen persist in
-their own transactions with request events. The staff summary endpoint is on-demand,
+and require live staff authorization plus CSRF on writes. Claim uses a conditional
+unassigned-row update on PostgreSQL and SQLite and returns 409 to the loser;
+replies, notes, resolve and reopen persist in their own transactions with request events. The staff summary endpoint is on-demand,
 bounded, tool-free and read-only; private notes are excluded and provider failures
 return 503 while the inbox remains usable. Customer tracking shows public replies
 only and accepts replies scoped to the owning customer.

@@ -900,8 +900,9 @@ export function createApi(fetchImpl, baseUrl = '') {
       return tickets.filter((ticket) => ticket.status === 'open');
     },
 
-    async listInboxTickets({ status = 'open', assignment = 'all', orderId = null, customerId = null } = {}) {
+    async listInboxTickets({ status = 'open', assignment = 'all', orderId = null, customerId = null, beforeId = null } = {}) {
       const query = new URLSearchParams({ status, assignment });
+      if (beforeId !== null) query.set('before_id', String(beforeId));
       if (orderId !== null) query.set('order_id', String(orderId));
       if (customerId !== null) query.set('customer_id', String(customerId));
       const data = await json(`/api/admin/support/tickets?${query}`, { cache: 'no-store' });

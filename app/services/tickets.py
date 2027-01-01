@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.db import session_scope
@@ -44,12 +44,12 @@ def _owned_conversation(db: Session, customer_id: int, conversation_id: str | No
     cleaned = _clean_conversation_id(conversation_id)
     if cleaned is None:
         return None
-    other = db.scalar(
+    owned = db.scalar(
         select(Message.id)
-        .where(Message.conversation_id == cleaned, Message.customer_id != customer_id)
+        .where(Message.conversation_id == cleaned, Message.customer_id == customer_id)
         .limit(1)
     )
-    if other is not None:
+    if owned is None:
         return None
     return cleaned
 
@@ -196,10 +196,19 @@ def claim_ticket(
     if not _is_valid_id(ticket_id):
         return Result(ok=False, message="Ticket not found.")
     with session_scope(session) as db:
-        current = _lock_ticket_row(db, ticket_id)
-        if current is None:
-            return Result(ok=False, message="Ticket not found.")
-        if current.assigned_at is not None:
+        now = utc_now()
+        claimed = db.execute(
+            update(Ticket)
+            .where(Ticket.id == ticket_id, Ticket.assigned_at.is_(None))
+            .values(assigned_identity_id=staff_identity_id, assigned_at=now)
+            .returning(Ticket.id)
+        ).scalar_one_or_none()
+        if claimed is None:
+            current = db.execute(
+                select(Ticket.id, Ticket.assigned_identity_id).where(Ticket.id == ticket_id)
+            ).one_or_none()
+            if current is None:
+                return Result(ok=False, message="Ticket not found.")
             return Result(
                 ok=False,
                 message="Ticket is already assigned to another staff member.",
@@ -211,7 +220,7 @@ def claim_ticket(
             )
         ticket = db.get(Ticket, ticket_id)
         ticket.assigned_identity_id = staff_identity_id
-        ticket.assigned_at = utc_now()
+        ticket.assigned_at = now
         db.flush()
         return Result(
             ok=True,
@@ -371,6 +380,7 @@ def list_staff_inbox(
     order_id: int | None = None,
     customer_id: int | None = None,
     limit: int = 100,
+    before_id: int | None = None,
     session: Session | None = None,
 ) -> list[StaffTicketSummary]:
     if status not in ("open", "closed", "all"):
@@ -412,7 +422,9 @@ def list_staff_inbox(
             if not _is_valid_id(customer_id):
                 return []
             stmt = stmt.where(Ticket.customer_id == customer_id)
-        stmt = stmt.order_by(Ticket.created_at.desc(), Ticket.id.desc()).limit(limit)
+        if before_id is not None:
+            stmt = stmt.where(Ticket.id < before_id)
+        stmt = stmt.order_by(Ticket.id.desc()).limit(limit)
         return [_summary_from_row(row, viewer_identity_id) for row in db.execute(stmt)]
 
 

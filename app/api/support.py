@@ -28,10 +28,15 @@ from app.services.tickets import (
     reopen_ticket,
 )
 
+
+def no_store(response: Response):
+    response.headers.update(NO_STORE_HEADERS)
+
+
 router = APIRouter(
     prefix="/api/admin/support/tickets",
     tags=["support-inbox"],
-    dependencies=[Depends(require_staff)],
+    dependencies=[Depends(require_staff), Depends(no_store)],
 )
 
 TicketId = Annotated[int, Path(gt=0, le=2_147_483_647)]
@@ -53,6 +58,7 @@ def inbox(
     assignment: Literal["all", "unassigned", "mine"] = "all",
     order_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
     customer_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
+    before_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
 ) -> list[StaffTicketSummary]:
     response.headers.update(NO_STORE_HEADERS)
     return list_staff_inbox(
@@ -61,6 +67,7 @@ def inbox(
         viewer_identity_id=auth.identity_id,
         order_id=order_id,
         customer_id=customer_id,
+        before_id=before_id,
         session=session,
     )
 
@@ -134,7 +141,7 @@ def reopen(ticket_id: TicketId, session: SessionDep) -> Result:
 @router.post("/{ticket_id}/summary", dependencies=[Depends(require_csrf)])
 def summary(ticket_id: TicketId, session: SessionDep) -> TicketSummaryOut:
     try:
-        generated = generate_ticket_summary(ticket_id, session=session)
+        generated = generate_ticket_summary(ticket_id, session=session, release_session=True)
     except TicketNotFoundError:
         raise HTTPException(404, "Ticket not found.", headers=NO_STORE_HEADERS) from None
     except SummaryUnavailableError:

@@ -214,7 +214,7 @@ to the orchestrator instead of editing files outside their ownership.
   Retrying cannot create another refund or ticket. Injected sessions never commit.
 - Existing chat service/tool signatures and refund rules are preserved. Guided
   preview/confirmation are HTTP-only and never exposed as model tools.
-- Rollback: roll code back before downgrading to `0003_auth_sessions`; downgrade
+- Historical rollback note (superseded by the QB-004 rollback restriction below): roll code back before downgrading to `0003_auth_sessions`; downgrade
   drops only proposal history, preserving refunds, tickets, identity and orders.
 
 
@@ -321,7 +321,18 @@ hosted mode; explicit local demo retains its existing bypass. All responses use
 - Migration `0006_support_inbox` adds ticket origin/assignment columns (origin
   message FK `ON DELETE SET NULL`), `ticket_messages`, and extends the request-event
   check constraint for `reopened`. Existing tickets keep null linkage and are never
-  backfilled. Downgrade drops the inbox columns/table (replies, notes, assignments
-  and linkage are not recoverable) and removes `reopened` events so 0005's check
-  constraint accepts existing rows; tickets and statuses are preserved. Roll old
-  code back before downgrading.
+  backfilled. Populated downgrade is refused; never run a 0005 reader against
+  reopened history. Use the quiesced archival/matched-snapshot path below.
+
+QB-004 review corrections: the staff inbox retains its array response and accepts
+`before_id`, ordered by descending ticket ID with bounded pages of 100. Load more
+uses the last ID and cannot omit older tickets at a fixed snapshot. Summaries select
+at most 20 owned conversation records and 20 public replies in SQL, excluding
+private notes, and release the HTTP auth/read transaction before provider I/O.
+All successful staff support endpoints set no-store.
+
+Rollback restriction: never switch to the 0005 reader while reopened events exist.
+Quiesce traffic and archive the full 0006 database (including replies/notes/events)
+before rollback. Restore a matched pre-upgrade code+database snapshot offline, or
+keep 0006-compatible readers. The downgrade refuses populated replies or reopened
+history instead of deleting it. Ordinary code rollback must not silently lose data.

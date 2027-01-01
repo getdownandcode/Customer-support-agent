@@ -172,8 +172,27 @@ def downgrade() -> None:
     schema = _effective_schema(bind)
     postgresql = bind.dialect.name == "postgresql"
 
-    table_ref = _qualified(bind, "request_events")
-    bind.execute(sa.text(f"DELETE FROM {table_ref} WHERE kind = 'reopened'"))
+    # Refuse destructive downgrade: archive/restore a matched code+DB snapshot offline instead.
+    if bind.scalar(sa.text(f"SELECT count(*) FROM {_qualified(bind, 'ticket_messages')}")):
+        raise RuntimeError(
+            "Refusing populated inbox downgrade; archive and restore a matched snapshot"
+        )
+    if bind.scalar(
+        sa.text(
+            f"SELECT count(*) FROM {_qualified(bind, 'request_events')} WHERE kind = 'reopened'"
+        )
+    ):
+        raise RuntimeError(
+            "Refusing reopened history downgrade; archive and restore a matched snapshot"
+        )
+    if bind.scalar(
+        sa.text(
+            f"SELECT count(*) FROM {_qualified(bind, 'tickets')} "
+            "WHERE origin_conversation_id IS NOT NULL OR origin_message_id IS NOT NULL "
+            "OR assigned_at IS NOT NULL OR assigned_identity_id IS NOT NULL"
+        )
+    ):
+        raise RuntimeError("Refusing populated linkage downgrade; archive a matched snapshot")
     if postgresql:
         op.drop_constraint(
             "request_event_target_valid", "request_events", type_="check", schema=schema

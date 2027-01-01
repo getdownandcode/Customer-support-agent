@@ -1436,3 +1436,26 @@ test('admin support inbox filters, claims, replies, notes, resolves, reopens and
     'legacy label shown'
   );
 });
+
+test('admin Load more reaches older tickets beyond the first 100', async () => {
+  const first = Array.from({ length: 100 }, (_, i) => ({ ...sampleTicket, id: 107 - i }));
+  const older = Array.from({ length: 7 }, (_, i) => ({ ...sampleTicket, id: 7 - i }));
+  const page = await loadController({
+    script: 'admin.js', htmlFile: 'admin.html', caseId: 'inbox-pagination',
+    responder: call => {
+      if (call.url === '/api/admin/refunds') return jsonResponse([]);
+      if (call.url.startsWith('/api/admin/support/tickets?')) {
+        return jsonResponse(call.url.includes('before_id=8') ? older : first);
+      }
+      return detailResponse('Unexpected route', 404);
+    },
+  });
+  const list = page.document.getElementById('tickets-list');
+  const more = page.document.getElementById('tickets-more');
+  await waitFor(() => !more.hidden && !more.disabled);
+  assert.equal(list.querySelectorAll('button').length, 100);
+  await more.click();
+  await waitFor(() => list.querySelectorAll('button').length === 107);
+  assert.ok(list.querySelectorAll('button').some(button => button.textContent === 'Open ticket #1'));
+  assert.equal(more.hidden, true);
+});

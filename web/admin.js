@@ -30,6 +30,8 @@ const ticketsList = document.getElementById('tickets-list');
 const ticketsStatus = document.getElementById('tickets-status');
 const ticketsError = document.getElementById('tickets-error');
 const ticketsErrorMessage = document.getElementById('tickets-error-message');
+const ticketsMore = document.getElementById('tickets-more');
+let ticketCursor = null;
 const ticketsRetry = document.getElementById('tickets-retry');
 const ticketFilterStatus = document.getElementById('ticket-filter-status');
 const ticketFilterAssignment = document.getElementById('ticket-filter-assignment');
@@ -108,6 +110,9 @@ function clearAdminData() {
   refundsLoading = false;
   refunds = [];
   tickets = [];
+  ticketCursor = null;
+  ticketsMore.hidden = true;
+  ticketsMore.disabled = true;
   clearFeedback();
   refundsError.hidden = true;
   refundsStatus.textContent = '';
@@ -492,14 +497,16 @@ function renderTickets() {
   updateControls();
 }
 
-async function loadTickets() {
+async function loadTickets({ append = false } = {}) {
   if (!currentAuth || currentAuth.role !== 'staff') return { ok: false, authError: true };
   const requestId = ++ticketsRequest;
   const epoch = authEpoch;
   ticketsError.hidden = true;
   ticketsStatus.textContent = 'Loading support tickets…';
   ticketsList.setAttribute('aria-busy', 'true');
-  replaceChildren(document, ticketsList, [
+  ticketsMore.disabled = true;
+  if (!append) { ticketCursor = null; ticketsMore.hidden = true; }
+  if (!append) replaceChildren(document, ticketsList, [
     createEl(document, 'p', { className: 'placeholder', text: 'Loading support tickets…' }),
   ]);
 
@@ -507,9 +514,11 @@ async function loadTickets() {
   try {
     const status = ticketFilterStatus ? ticketFilterStatus.value : 'open';
     const assignment = ticketFilterAssignment ? ticketFilterAssignment.value : 'all';
-    const fresh = await api.listInboxTickets({ status, assignment });
+    const fresh = await api.listInboxTickets({ status, assignment, beforeId: append ? ticketCursor : null });
     if (requestId !== ticketsRequest || epoch !== authEpoch) return { ok: false, superseded: true };
-    tickets = fresh;
+    tickets = append ? [...tickets, ...fresh] : fresh;
+    ticketCursor = fresh.at(-1)?.id ?? null;
+    ticketsMore.hidden = fresh.length < 100;
     renderTickets();
     ticketsStatus.textContent = '';
     outcome = { ok: true };
@@ -532,6 +541,7 @@ async function loadTickets() {
   } finally {
     if (requestId === ticketsRequest && epoch === authEpoch) {
       ticketsList.setAttribute('aria-busy', 'false');
+      ticketsMore.disabled = false;
     }
   }
   return outcome;
@@ -566,3 +576,5 @@ authUi.retryButton?.addEventListener('click', () => {
 });
 
 void bootstrapAuth();
+
+ticketsMore.addEventListener('click', () => { void loadTickets({ append: true }); });

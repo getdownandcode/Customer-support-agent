@@ -22,6 +22,7 @@ export function createInboxUi(
   let summaryBusy = false;
   let summaryText = '';
   let summaryLabel = '';
+  const drafts = new Map();
 
   function time(value) {
     return node('time', formatDateTime(value), {
@@ -102,19 +103,25 @@ export function createInboxUi(
     form.appendChild(input);
     form.appendChild(button);
     form.appendChild(status);
+    input.value = drafts.get(fieldId) || '';
+    input.addEventListener('input', () => drafts.set(fieldId, input.value));
     let busy = false;
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const body = String(input.value || '').trim();
       if (!body || busy) return;
+      const formEpoch = epoch;
       busy = true;
       button.disabled = true;
       status.textContent = 'Sending…';
       try {
         await onSubmit(body);
+        if (!active || formEpoch !== epoch) return;
+        drafts.delete(fieldId);
         input.value = '';
         status.textContent = '';
       } catch (error) {
+        if (!active || formEpoch !== epoch) return;
         if (error instanceof ApiError && error.status === 401) {
           onSessionExpired();
           return;
@@ -158,29 +165,30 @@ export function createInboxUi(
         await runAction(button, () => api.reopenTicket(detail.id), 'Support request reopened.');
       }));
     }
+    const renderEpoch = epoch;
     const summaryButton = actionButton('Generate AI summary', async () => {
       if (summaryBusy) return;
       summaryBusy = true;
       summaryText = '';
       summaryLabel = '';
-      if (current?.id === detail.id) render(current.detail);
+      if (epoch === renderEpoch && current?.detail) render(current.detail);
       try {
         const result = await api.summarizeTicket(detail.id);
-        if (!active || current?.id !== detail.id) return;
+        if (!active || epoch !== renderEpoch || current?.id !== detail.id) return;
         summaryText = result.summary;
         summaryLabel = result.label;
         onSuccess('AI summary generated.');
       } catch (error) {
+        if (!active || epoch !== renderEpoch || current?.id !== detail.id) return;
         if (error instanceof ApiError && error.status === 401) {
           onSessionExpired();
           return;
         }
-        if (!active || current?.id !== detail.id) return;
         summaryText = errorMessage(error, 'Summary unavailable. The inbox is still usable.');
         summaryLabel = 'Summary unavailable';
         onError(summaryText);
       } finally {
-        if (current?.id === detail.id) {
+        if (active && epoch === renderEpoch && current?.detail) {
           summaryBusy = false;
           render(current.detail);
         }
@@ -302,8 +310,11 @@ export function createInboxUi(
       submitLabel: 'Send public reply',
       className: 'ticket-public-reply',
       onSubmit: async (body) => {
+        const requestEpoch = epoch;
         const result = await api.replyTicket(detail.id, body);
         if (result && result.ok === false) throw new Error(result.message || 'Could not save reply.');
+        if (!active || requestEpoch !== epoch) return;
+        drafts.delete(`ticket-reply-${detail.id}`);
         onSuccess(result?.message || 'Public reply added.');
         await open(detail.id, { focus: false });
         onReload();
@@ -316,8 +327,11 @@ export function createInboxUi(
       submitLabel: 'Add private note',
       className: 'ticket-private-note',
       onSubmit: async (body) => {
+        const requestEpoch = epoch;
         const result = await api.noteTicket(detail.id, body);
         if (result && result.ok === false) throw new Error(result.message || 'Could not save note.');
+        if (!active || requestEpoch !== epoch) return;
+        drafts.delete(`ticket-note-${detail.id}`);
         onSuccess(result?.message || 'Private note added.');
         await open(detail.id, { focus: false });
         onReload();
@@ -374,6 +388,7 @@ export function createInboxUi(
     close,
     clear() {
       active = false;
+      drafts.clear();
       close();
     },
   };

@@ -1,8 +1,14 @@
 """Bounded, read-only staff summary generation; failure never blocks inbox work."""
 
+from types import SimpleNamespace
+
+from sqlalchemy import select
+
 from app.agent.llm import OpenAICompatibleClient
 from app.db import session_scope
-from app.services.tickets import TicketNotFoundError, get_staff_ticket
+from app.models import Message, Ticket, TicketMessage
+from app.schemas import ConversationMessageOut, TicketMessageOut
+from app.services.tickets import TicketNotFoundError
 
 SUMMARY_LABEL = "AI-generated summary"
 MAX_CONVERSATION_MESSAGES = 20
@@ -47,10 +53,59 @@ def build_summary_messages(detail) -> list[dict[str, str]]:
     ]
 
 
-def generate_ticket_summary(ticket_id: int, *, session=None, llm=None) -> str:
+def generate_ticket_summary(
+    ticket_id: int, *, session=None, llm=None, release_session=False
+) -> str:
     with session_scope(session) as db:
-        detail = get_staff_ticket(ticket_id, session=db)
+        ticket = db.get(Ticket, ticket_id)
+        if ticket is None:
+            raise TicketNotFoundError("Ticket not found.")
+        conversation = []
+        if ticket.origin_conversation_id:
+            conversation = [
+                ConversationMessageOut.model_validate(m)
+                for m in reversed(
+                    list(
+                        db.scalars(
+                            select(Message)
+                            .where(
+                                Message.customer_id == ticket.customer_id,
+                                Message.conversation_id == ticket.origin_conversation_id,
+                            )
+                            .order_by(Message.id.desc())
+                            .limit(MAX_CONVERSATION_MESSAGES)
+                        )
+                    )
+                )
+            ]
+        thread = [
+            TicketMessageOut.model_validate(m)
+            for m in reversed(
+                list(
+                    db.scalars(
+                        select(TicketMessage)
+                        .where(
+                            TicketMessage.ticket_id == ticket_id,
+                            TicketMessage.visibility == "public",
+                        )
+                        .order_by(TicketMessage.id.desc())
+                        .limit(MAX_THREAD_MESSAGES)
+                    )
+                )
+            )
+        ]
+        detail = SimpleNamespace(
+            id=ticket.id,
+            status=ticket.status,
+            summary=ticket.summary,
+            order_id=ticket.order_id,
+            conversation_messages=conversation,
+            thread=thread,
+        )
     messages = build_summary_messages(detail)
+    if release_session and session is not None:
+        # HTTP summary is read-only: end the shared auth/read transaction before provider I/O.
+        session.rollback()
     try:
         client = llm if llm is not None else OpenAICompatibleClient(timeout=8.0)
         response = client.complete(messages, [])
