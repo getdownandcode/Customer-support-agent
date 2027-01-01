@@ -216,3 +216,29 @@ class DocChunk(Base):
     content: Mapped[str] = mapped_column(Text)
     embedding_model: Mapped[str] = mapped_column(String(160), default="gemini-embedding-001")
     embedding: Mapped[list[float]] = mapped_column(Vector(384).with_variant(JSON(), "sqlite"))
+
+
+class RefundProposal(Base):
+    __tablename__ = "refund_proposals"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'consumed', 'expired', 'stale')", name="proposal_status_valid"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), index=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    reason: Mapped[str] = mapped_column(String(40))
+    item_ids_json: Mapped[list[int]] = mapped_column(JSON)
+    evaluation_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    order_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    explanation: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="open", server_default="open")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    result_refund_id: Mapped[int | None] = mapped_column(ForeignKey("refunds.id"))
+    result_ticket_id: Mapped[int | None] = mapped_column(ForeignKey("tickets.id"))
+    result_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)

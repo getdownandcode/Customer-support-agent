@@ -184,3 +184,35 @@ to the orchestrator instead of editing files outside their ownership.
 - Streaming is live operational progress with a final committed answer, not raw
   model tokens or a simulated typing animation. Assistant formatting uses safe DOM
   elements; HTML from messages must never execute.
+
+
+## Guided refunds (QB-002)
+
+- `POST /api/refunds/preview` accepts only `{order_id, reason, item_ids?}`. IDs are
+  strict positive integers; selection is normalized to sorted unique item IDs.
+  Ownership comes from the session. Extra amount/status/customer fields return 422.
+- Preview returns `{order_id, reason, item_ids, outcome, message, amount,
+  refund_status, proposal}`. Outcome is `eligible`, `handoff`, or `ineligible`;
+  amount/status are null for handoffs/refusals. Proposal is null for a refusal,
+  otherwise `{token, expires_at}`. No refund or ticket is created by preview.
+- `POST /api/refunds/confirm` accepts only `{proposal_token}` and returns
+  `{proposal_status: "consumed", replayed, result: Result}` after commit. A handoff
+  has `result.ok == false` and `result.data.handoff == true`. Refunds are simulated.
+- Both routes require customer authentication and session CSRF, and use no-store.
+  Unknown, tampered and other-customer tokens return the same 404. Expired tokens
+  return 410, changed proposals 409; these status transitions persist.
+- Migration `0004_refund_proposals` adds customer-bound hashed tokens, normalized
+  arguments, JSON evaluation/order snapshots, expiry/status, result foreign keys
+  and the exact saved Result. Raw tokens are returned once and never persisted.
+  Default lifetime is 600 seconds, configurable by `REFUND_PROPOSAL_TTL_SECONDS`
+  (60–3600). No cleanup process is required for correctness; rows are retained for
+  retry history and will need a retention policy for sustained production traffic.
+- Confirmation locks Order then Proposal, reads the clock after lock acquisition,
+  rechecks shared Python rules and the exact snapshot, and atomically consumes the
+  proposal with its refund/ticket. Other open proposals for that order become stale.
+  A consumed token replays its saved outcome even after expiry or later admin review.
+  Retrying cannot create another refund or ticket. Injected sessions never commit.
+- Existing chat service/tool signatures and refund rules are preserved. Guided
+  preview/confirmation are HTTP-only and never exposed as model tools.
+- Rollback: roll code back before downgrading to `0003_auth_sessions`; downgrade
+  drops only proposal history, preserving refunds, tickets, identity and orders.

@@ -152,3 +152,15 @@ A shared pacing wrapper limits request cadence. Errors stay in metric denominato
 latency includes that pacing. Mutation audits are separate from the product services,
 and phrase checks cannot establish semantic correctness or production safety.
 See [PHASE2_RESULTS.md](PHASE2_RESULTS.md) for the measured configuration and results.
+
+
+## Guided refund proposals
+
+`app/services/refunds.py` shares a read-only evaluation and locked execution path
+between chat and the guided API. `refund_proposals` stores normalized arguments,
+evaluation/order snapshots, an expiring token hash and the committed outcome.
+`POST /api/refunds/preview` writes only a proposal. `POST /api/refunds/confirm`
+locks the owned order before the proposal, rechecks the rules, and commits the
+refund/ticket and single-use result together. Competing open proposals become
+stale, while retrying a consumed token returns its original result. Both routes
+require customer authentication and CSRF. Hosted cold starts never migrate.

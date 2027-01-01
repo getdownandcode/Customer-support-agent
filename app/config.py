@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     oidc_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
     auth_session_ttl_seconds: int = Field(default=60 * 60 * 24 * 7, ge=60, le=60 * 60 * 24 * 30)
     auth_login_state_ttl_seconds: int = Field(default=600, ge=60, le=3600)
+    refund_proposal_ttl_seconds: int = Field(default=600, ge=60, le=3600)
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = "gemini-2.5-flash"

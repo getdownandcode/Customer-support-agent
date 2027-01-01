@@ -5,7 +5,17 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.db import get_session_factory, init_db
-from app.models import Customer, Identity, Message, Order, OrderItem, OrderStatus, Refund, Ticket
+from app.models import (
+    Customer,
+    Identity,
+    Message,
+    Order,
+    OrderItem,
+    OrderStatus,
+    Refund,
+    RefundProposal,
+    Ticket,
+)
 
 
 def _sync_customer_sequence(session: Session) -> None:
@@ -68,7 +78,7 @@ def seed_data(session: Session, *, now: datetime | None = None) -> None:
     if reference.tzinfo is None or reference.utcoffset() is None:
         raise ValueError("Seed time must include a timezone")
     reference = reference.astimezone(UTC)
-    for model in (Message, Ticket, Refund, OrderItem, Order, Identity, Customer):
+    for model in (Message, RefundProposal, Ticket, Refund, OrderItem, Order, Identity, Customer):
         session.execute(delete(model))
     session.add_all([Customer(id=1, name="Aarav"), Customer(id=2, name="Meera")])
     session.flush()

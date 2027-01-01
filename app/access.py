@@ -72,7 +72,9 @@ def _route_policy(scope: Scope) -> tuple[str | None, bool]:
         if normalized == "api/auth/logout":
             return "authenticated", False
         if (
-            normalized == "api/orders"
+            normalized == "api/refunds"
+            or normalized.startswith("api/refunds/")
+            or normalized == "api/orders"
             or normalized.startswith("api/orders/")
             or normalized == "api/chat"
             or normalized.startswith("api/chat/")
