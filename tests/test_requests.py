@@ -290,3 +290,18 @@ def test_cursor_timestamp_overflow_returns_validation_error(client, timestamp):
     response = client.get("/api/requests", params={"cursor": cursor})
     assert response.status_code == 422
     assert response.json() == {"detail": "Invalid request cursor. Refresh the list."}
+
+
+def test_postgres_detail_refreshes_cached_request_status(session, engine):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Requires independent PostgreSQL transactions")
+    refund_id = request_refund(1, 1004, "wrong", [10042], session=session).data["refund_id"]
+    session.commit()
+    cached = session.get(Refund, refund_id)
+    assert cached.status == RefundStatus.PENDING
+    with Session(engine) as other, other.begin():
+        review_refund(refund_id, "approved", session=other)
+    detail = get_request(1, "refund", refund_id, session=session)
+    assert detail.status == "approved"
+    assert detail.events[-1].status == detail.status
+    assert cached.status == RefundStatus.APPROVED

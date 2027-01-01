@@ -145,7 +145,9 @@ def get_request(
                 .outerjoin(RequestEvent, RequestEvent.ticket_id == Ticket.id)
             )
         # Read current status and timeline together so a concurrent review cannot mix snapshots.
-        rows = db.execute(stmt.order_by(RequestEvent.id)).all()
+        rows = db.execute(
+            stmt.order_by(RequestEvent.id).execution_options(populate_existing=True)
+        ).all()
         if not rows:
             raise RequestNotFoundError("Request not found.")
         request = rows[0][0]

@@ -668,33 +668,38 @@ export function parseRequestDetail(value) {
 export function createApi(fetchImpl, baseUrl = '') {
   const url = (path) => `${baseUrl}${path}`;
   let csrfToken = null;
+  let authGeneration = 0;
   const clearAuth = () => {
+    authGeneration += 1;
     csrfToken = null;
   };
-  const json = (path, options = {}) =>
-    requestJson(fetchImpl, url(path), {
-      ...options,
-      csrfToken,
-      onUnauthorized: clearAuth,
+  const json = (path, options = {}) => {
+    const generation = authGeneration;
+    return requestJson(fetchImpl, url(path), {
+      ...options, csrfToken,
+      onUnauthorized: () => { if (generation === authGeneration) clearAuth(); },
     });
+  };
 
   return {
     clearAuth,
 
     async getMe() {
+      const generation = ++authGeneration;
       try {
         const auth = parseAuthMe(await json('/api/auth/me', { cache: 'no-store' }));
-        csrfToken = auth.csrf_token;
+        if (generation === authGeneration) csrfToken = auth.csrf_token;
         return auth;
       } catch (error) {
-        clearAuth();
+        if (generation === authGeneration) clearAuth();
         throw error;
       }
     },
 
     async logout() {
+      const generation = authGeneration;
       const result = parseLogoutResponse(await json('/api/auth/logout', { method: 'POST' }));
-      if (result.ok) clearAuth();
+      if (result.ok && generation === authGeneration) clearAuth();
       return result;
     },
 
@@ -749,6 +754,7 @@ export function createApi(fetchImpl, baseUrl = '') {
     },
 
     async streamChat(conversationId, message, { onStatus, signal } = {}) {
+      const generation = authGeneration;
       const headers = {
         Accept: 'text/event-stream',
         'Content-Type': 'application/json',
@@ -780,14 +786,14 @@ export function createApi(fetchImpl, baseUrl = '') {
           text = '';
         }
         const error = parseHttpErrorBody(text, response.status, response.headers);
-        if (error.status === 401) clearAuth();
+        if (error.status === 401 && generation === authGeneration) clearAuth();
         throw error;
       }
 
       try {
         return await consumeChatSseResponse(response, { onStatus });
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) clearAuth();
+        if (error instanceof ApiError && error.status === 401 && generation === authGeneration) clearAuth();
         throw error;
       }
     },

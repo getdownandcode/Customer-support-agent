@@ -177,7 +177,7 @@ test('slow initial list cannot override newer routes or a new account lifecycle'
   await page.ui.navigate('#requests/refund/2');
   delayed.resolve({ items: [refund], next_cursor: null });
   await initial;
-  assert.deepEqual(detailCalls, [2]);
+  assert.deepEqual(detailCalls, [1, 2]);
   assert.match(page.el('request-detail').textContent, /Refund #2/);
 
   const oldList = createDeferred();
@@ -189,6 +189,98 @@ test('slow initial list cannot override newer routes or a new account lifecycle'
   const newStart = isolated.ui.start('#requests');
   oldList.resolve({ items: [], next_cursor: null });
   await Promise.all([oldStart, newStart]);
-  assert.deepEqual(detailCalls, [2]);
+  assert.deepEqual(detailCalls, [1, 2, 3]);
   assert.equal(isolated.el('request-detail').hidden, true);
+});
+
+test('startup list errors survive #requests navigation and retry remains available', async () => {
+  let attempt = 0;
+  const page = setup({ async listRequests() {
+    if (++attempt === 1) throw new ApiError('Unavailable', { status: 503 });
+    return { items: [refund], next_cursor: null };
+  } });
+  await page.ui.start('#requests');
+  assert.equal(page.el('requests-error').hidden, false);
+  assert.equal(page.el('requests-retry').hidden, false);
+  await page.el('requests-retry').click();
+  await waitFor(() => page.el('requests-list').textContent.includes('Refund #4'));
+  assert.equal(page.el('requests-error').hidden, true);
+});
+
+test('background list failure cannot replace the visible detail retry', async () => {
+  const listing = createDeferred();
+  let detailCalls = 0;
+  let listCalls = 0;
+  const page = setup({
+    async listRequests() { listCalls += 1; return listing.promise; },
+    async getRequest() {
+      if (++detailCalls === 1) throw new ApiError('Missing', { status: 404 });
+      return refundDetail;
+    },
+  });
+  const start = page.ui.start('#requests/refund/4');
+  await waitFor(() => page.el('requests-error').textContent.includes('unavailable'));
+  listing.reject(new ApiError('Unavailable', { status: 503 }));
+  await start;
+  assert.match(page.el('requests-error').textContent, /This request is unavailable/);
+  await page.el('requests-retry').click();
+  await waitFor(() => page.el('request-detail').textContent.includes('Approved'));
+  assert.equal(detailCalls, 2);
+  assert.equal(listCalls, 1);
+  await page.ui.navigate('#requests');
+  assert.equal(page.el('requests-error').hidden, false);
+});
+
+test('Back to an empty or other fragment cancels pending detail without moving focus', async () => {
+  for (const hash of ['', '#main']) {
+    const delayed = createDeferred();
+    const page = setup({ async getRequest() { return delayed.promise; } });
+    await page.ui.start();
+    const opening = page.ui.navigate('#requests/refund/4');
+    await page.ui.navigate(hash);
+    delayed.resolve(refundDetail);
+    await opening;
+    assert.equal(page.el('request-detail').hidden, true);
+    assert.equal(page.el('request-detail').textContent, '');
+    assert.equal(page.el('requests-title').focusCount, 0);
+  }
+});
+
+test('direct details load and receive focus before a slow list completes', async () => {
+  const listing = createDeferred();
+  const page = setup({ async listRequests() { return listing.promise; } });
+  const starting = page.ui.start('#requests/refund/4');
+  await waitFor(() => page.el('request-detail').textContent.includes('Approved'));
+  assert.equal(page.el('request-detail').querySelectorAll('h3')[0].focusCount, 1);
+  listing.resolve({ items: [], next_cursor: null });
+  await starting;
+});
+
+test('stale tracking 401 cannot clear a newly bootstrapped CSRF token', async () => {
+  const stale = createDeferred();
+  let token = 'old-csrf';
+  let logoutToken;
+  const api = createApi(async (url, options) => {
+    if (url === '/api/auth/me') return new Response(JSON.stringify({
+      authenticated: true, local_demo: false, role: 'customer',
+      customer: { id: 1, name: 'Customer' }, csrf_token: token,
+      login_url: '/auth/login', auth_configured: true,
+    }));
+    if (url === '/api/requests') return stale.promise;
+    if (url === '/api/auth/logout') {
+      logoutToken = options.headers['X-CSRF-Token'];
+      return new Response(JSON.stringify({ ok: true }));
+    }
+    throw new Error(`Unexpected ${url}`);
+  });
+  await api.getMe();
+  const oldRead = api.listRequests();
+  const rejection = assert.rejects(oldRead, error => error.status === 401);
+  api.clearAuth();
+  token = 'new-csrf';
+  await api.getMe();
+  stale.resolve(new Response(JSON.stringify({ detail: 'Expired' }), { status: 401 }));
+  await rejection;
+  await api.logout();
+  assert.equal(logoutToken, 'new-csrf');
 });
