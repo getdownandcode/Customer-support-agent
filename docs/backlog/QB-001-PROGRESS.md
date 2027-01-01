@@ -1,97 +1,67 @@
-# QB-001 progress — part 1
+# QB-001 progress
 
-Status: **QB-001 is not complete.** Part 1 is in [PR #17](https://github.com/getdownandcode/Customer-support-agent/pull/17);
-all Gemini review findings have been addressed and are ready for parent re-review.
-Parts 2 and 3 remain planned; no login routes/UI, session enforcement or deployment
-auth changes are enabled yet.
+Status: **Parts 1–3 are implemented in the unmerged PR stack (#17 → #18 → #19).**
+No feature PR has been merged or deployed. External OIDC provider setup, hosted
+environment variables, owner approval gates and sequential merges remain with the
+repository owner.
 
-## Review fixes addressed in part 1
+## Stacked deliveries
 
-- `migrations/env.py` reuses `app.db.create_app_engine(force_null_pool=True)` when
-  no connection is injected, so direct Alembic CLI runs enforce hosted TLS,
-  `connect_timeout=5`, `prepare_threshold=None` and `NullPool` identically to
-  `init_db`/setup without disturbing injected test connections.
-- `migrations/versions/0001_initial_schema.py` resolves `schema_translate_map` or
-  PostgreSQL `current_schema()`, validates full FK column tuples, referred schema
-  and FK options, validates exact unique constraint/index tuples (rejecting
-  unexpected unique/partial/expression/include indexes), validates exact known
-  check constraint names and narrow canonicalized expressions (plus PostgreSQL
-  `convalidated`), and refuses incompatible schemas without stamping.
-- `migrations/versions/0002_identity_sequence.py` and `scripts/seed.py` each keep
-  a self-contained `_sync_customer_sequence` helper (historical migration stays
-  independent of runtime code) that acquires `LOCK TABLE customers IN SHARE ROW
-  EXCLUSIVE MODE`, refuses missing owned sequences, inspects `last_value`/`is_called`
-  and `MAX(id)`, and advances forward only (never rewinding an ahead sequence).
-- NUL byte validation in identity claims/display names and DDL-free provisioning CLI
-  from `db63b4a` are preserved.
-- Legacy adoption tests now use an independent frozen raw-SQL pre-Alembic schema
-  snapshot derived from `674bb52:app/models.py` (no runtime `git show` or migration
-  round-trip) and cover all incompatible mismatch repros, cross-schema FKs, CLI
-  TLS enforcement, forward-only sequence sync and concurrent insert blocking.
+1. **Part 1 — [PR #17](https://github.com/getdownandcode/Customer-support-agent/pull/17)**
+   (`t3/qb-001-part-1-migrations-and-identity`):
+   - Locked Alembic 1.x (`alembic==1.20.1`), `migrations/env.py`, frozen explicit
+     schema revision `0001_initial_schema` with safe legacy adoption, and
+     `0002_identity_sequence` adding `identities` plus forward-only PostgreSQL
+     customer sequence sync.
+   - `app/services/identity.py` (`resolve_identity`, `provision_identity`,
+     `set_staff_access`) and terminal-only `scripts/provision_identity.py`.
+   - Docs: [MIGRATIONS.md](../MIGRATIONS.md), [AUTH_SETUP.md](../AUTH_SETUP.md).
+2. **Part 2 — [PR #18](https://github.com/getdownandcode/Customer-support-agent/pull/18)**
+   (`t3/qb-001-oidc-sessions-and-authorization`):
+   - Authlib 1.10 (`authlib>=1.10,<2`, `httpx2>=2,<3`) OIDC authorization-code +
+     PKCE `S256` flow against fixed `PUBLIC_BASE_URL` callback.
+   - Migration `0003_auth_sessions` (`auth_sessions`, single-use
+     `auth_login_states`), SHA-256 hashed opaque tokens, rotation on login, and
+     live DB `identities.role` enforcement.
+   - `GET /api/auth/me`, `GET /auth/login`, `GET /auth/callback`, CSRF-protected
+     `POST /api/auth/logout`, and `AuthGuard` protecting customer APIs/SSE and
+     staff-only `/api/admin/*`, `/admin`, `/admin.html`, `/admin.js` (including
+     normalized/encoded aliases).
+   - Follow-up fix in PR #18: `migrations/env.py` resolves `current_schema()` on
+     PostgreSQL when `schema_translate_map` is unset and uses `engine.begin()` so
+     CLI upgrades commit in isolated `search_path` schemas without touching
+     `public.alembic_version`; updated migration head assertions to
+     `0003_auth_sessions`; mocked `main.get_engine` before `TestClient` lifespan
+     in `tests/test_auth.py`.
+3. **Part 3 — PR #19** (`t3/qb-001-sign-in-and-account-ui`, stacked on PR #18):
+   - `web/api.js`: strict `parseAuthMe` / `parseLogoutResponse`, in-memory
+     `X-CSRF-Token` attachment on unsafe JSON/SSE/logout calls (omitted in
+     explicit local demo), clearing CSRF on 401/logout.
+   - `web/auth-ui.js`, `web/index.html`, `web/admin.html`, `web/app.js`,
+     `web/admin.js`, `web/styles.css`, `web/view-models.js`, `web/core.js`:
+     account/sign-in/sign-out controls, conditional `Local demo` chip and
+     staff-only `Admin` link, customer-scoped conversation storage keys cleared
+     on sign-out, draft-preserving 401/403 recovery, sanitized auth error copy,
+     and staff-gated admin view.
+   - `web/tests/auth.test.mjs` and updated `web/tests/controllers.test.mjs` and
+     `web/README.md`.
 
-## Still required for the full ticket
+## Remaining before Production release
 
-2. Hosted OIDC login/callback/logout, server-side sessions, CSRF protection and
-   authenticated customer/staff dependencies across JSON, SSE and admin pages.
-3. Sign-in/account UI, deployment settings and setup docs, plus fake-provider,
-   ownership/session/CSRF and UI tests. Review and test each stacked delivery.
+- Owner approval and sequential merge of PRs #13 → #14 → #16 → #17 → #18 → #19.
+- Provision a hosted OIDC provider and set `PUBLIC_BASE_URL`, `OIDC_ISSUER`,
+  `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET` in Vercel (keep `LOCAL_DEMO_MODE`
+  unset on Vercel; `DEMO_ACCESS_PASSWORD` is deprecated).
+- Run `scripts/prepare_vercel.py` against the target hosted PostgreSQL database
+  to apply migrations through `0003_auth_sessions`, optionally link demo
+  customer 1 and grant staff via `scripts/provision_identity.py`.
+- Smoke-test sign-in, ownership isolation, staff access, and logout after merge
+  to `main`.
 
-## Part 1 deliverables
 
-- Locked Alembic 1.x (`alembic==1.20.1`) with `alembic.ini`, `migrations/env.py`,
-  explicit historical revisions and `app.db.upgrade_database` / `init_db` entrypoints
-  supporting engines, injected connections and isolated schemas.
-- Fresh PostgreSQL/SQLite baseline initialization plus safe PostgreSQL adoption of
-  the existing seeded legacy schema; partial/damaged legacy schemas are refused
-  without stamping; upgrades preserve customers, orders/items, refunds, tickets,
-  messages and policy vectors.
-- `0002_identity_sequence`: `identities` table (unique issuer/subject, customer FK,
-  server-controlled customer/staff role with check constraint and customer default)
-  and PostgreSQL customer sequence repair; `scripts.seed` also resyncs after
-  explicit seeded IDs 1/2 so new customers get ID 3.
-- Identity service `app/services/identity.py`: `resolve_identity` (new verified
-  identity -> new customer; repeat -> same mapping; atomic duplicate handling
-  without orphan customers), `provision_identity` (explicit link, refuses remap,
-  optional staff grant/revoke), `set_staff_access`.
-- Terminal-only CLI `scripts/provision_identity.py` with `link`, `grant-staff` and
-  `revoke-staff`; Docker copies migration assets; Vercel preparation applies
-  migrations only during explicit preparation, never cold starts/builds.
-- Docs: [MIGRATIONS.md](../MIGRATIONS.md), [AUTH_SETUP.md](../AUTH_SETUP.md);
-  architecture/Vercel notes updated for migrations.
-- Key-free tests in `tests/test_identity_migrations.py` covering fresh/legacy PG
-  upgrade data preservation, refusal of partial/damaged legacy schemas, unique
-  identity/default role, provisioning/remap refusal, CLI, PG customer sequence and
-  concurrent identity allocation/duplicate race.
+## Combined release
 
-## Decisions / interfaces for later parts
-
-- `resolve_identity(issuer, subject, *, display_name=None, session=None) -> Identity`
-  is the handoff point for later verified OIDC callbacks. It accepts no role input
-  and always defaults new identities to `customer`.
-- `Identity.role` is `IdentityRole` (`customer`/`staff`), server-controlled with a
-  DB default/check. Later auth dependencies must enforce it server-side; the shared
-  demo password is not a role.
-- Existing customer API behavior, demo customer ID 1 selection and admin page are
-  intentionally unchanged in part 1.
-- Migration 0001 owns a frozen snapshot of the original schema; never edit it to
-  import current model metadata. Future schema changes add new revisions.
-
-## Validation (local run)
-
-- SQLite: `uv run pytest -q` — 376 passed, 33 skipped (existing 8 PG-only skips +
-  25 PG-only migration/sequence/CLI tests).
-- PostgreSQL isolated schemas:
-  `QUICKBITE_TEST_DATABASE_URL=postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite uv run pytest -q`
-  — 409 passed. No public demo data was reset.
-- `uv run ruff check .` and `uv run ruff format --check .` passed (79 files formatted).
-- Not re-run in this review-fix pass: web mock checks and `docker compose config`
-  (no web/Docker files changed).
-
-## Not done / limitations
-
-- No OIDC dependency/routes/session/CSRF/UI (parts 2–3); Authlib was not added.
-  Part 2 will evaluate current Authlib primary docs (1.10, not old 1.5 examples)
-  configured via env before adding the dependency.
-- No cloud identity provider provisioning, real credentials or live provider calls.
-- Role enforcement in APIs/SSE/admin lands with part 2; current demo password guard
-  is unchanged. Downgrades are destructive and documented, not automatic.
+The remaining customer login backend/UI work from PRs #18–#19, guided refunds
+from #20–#21 and release fixes from #22 are consolidated into one PR against main.
+The component PRs retain their review history and are superseded by that combined
+PR. One final Owner approval applies to the complete reviewed release revision.

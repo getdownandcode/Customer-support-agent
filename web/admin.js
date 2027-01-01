@@ -1,7 +1,9 @@
-import { createApi } from './api.js';
+import { ApiError, createApi } from './api.js';
+import { createAuthUi } from './auth-ui.js';
 import { createSingleFlight, submitRefundDecision } from './core.js';
 import { createEl, replaceChildren } from './dom.js';
 import {
+  authErrorCopy,
   formatDateTime,
   formatRs,
   refundReasonLabel,
@@ -10,7 +12,13 @@ import {
 
 const api = createApi((...args) => window.fetch(...args));
 const decisionGate = createSingleFlight();
+const logoutGate = createSingleFlight();
+const authUi = createAuthUi(document, {
+  footerDefaultText: 'QuickBite admin review.',
+  footerDemoText: 'Local demo — decisions update the shared demo database.',
+});
 
+const adminGrid = document.getElementById('admin-grid');
 const refundsList = document.getElementById('refunds-list');
 const refundsStatus = document.getElementById('refunds-status');
 const refundsError = document.getElementById('refunds-error');
@@ -27,6 +35,9 @@ const refreshLists = document.getElementById('refresh-lists');
 const feedback = document.getElementById('admin-feedback');
 const adminError = document.getElementById('admin-error');
 
+let currentAuth = null;
+let authRequest = 0;
+let authEpoch = 0;
 let refunds = [];
 let tickets = [];
 let refundsRequest = 0;
@@ -64,16 +75,171 @@ function clearFeedback() {
 }
 
 function updateControls() {
-  const locked = decisionGate.busy || refundsLoading;
+  const canAct = Boolean(currentAuth && currentAuth.role === 'staff');
+  const locked = !canAct || decisionGate.busy || refundsLoading;
   for (const button of refundsList.querySelectorAll('button')) {
     button.disabled = locked;
   }
-  refreshLists.disabled = decisionGate.busy;
+  refreshLists.disabled = !canAct || decisionGate.busy;
+}
+
+function clearAdminData() {
+  authEpoch += 1;
+  refundsRequest += 1;
+  ticketsRequest += 1;
+  refundsLoading = false;
+  refunds = [];
+  tickets = [];
+  clearFeedback();
+  refundsError.hidden = true;
+  refundsStatus.textContent = '';
+  refundsList.setAttribute('aria-busy', 'false');
+  replaceChildren(document, refundsList, []);
+  ticketsError.hidden = true;
+  ticketsStatus.textContent = '';
+  ticketsList.setAttribute('aria-busy', 'false');
+  replaceChildren(document, ticketsList, []);
+  if (adminGrid) adminGrid.hidden = true;
+  refreshLists.disabled = true;
+}
+
+function handleSessionExpired() {
+  api.clearAuth();
+  currentAuth = null;
+  clearAdminData();
+  authUi.renderSignedOut({
+    title: 'Your session has expired',
+    message: 'Your session has expired. Sign in with a staff account to continue.',
+    showRetry: true,
+  });
+}
+
+function handleForbidden(error, { roleDenied = true } = {}) {
+  const copy = authErrorCopy(error);
+  if (roleDenied) {
+    const auth = currentAuth;
+    clearAdminData();
+    authUi.renderForbidden({
+      auth,
+      title: 'Staff access required',
+      message: copy || 'This page is only available to support staff.',
+      showHome: true,
+      showRetry: true,
+    });
+    return;
+  }
+  showAdminError(copy);
+}
+
+async function bootstrapAuth() {
+  const requestId = ++authRequest;
+  clearAdminData();
+  authUi.renderLoading();
+
+  try {
+    const auth = await api.getMe();
+    if (requestId !== authRequest) return;
+    if (!auth.authenticated) {
+      currentAuth = null;
+      if (!auth.auth_configured) {
+        authUi.renderUnavailable({
+          title: 'Sign-in is unavailable',
+          message: 'Account sign-in is not available right now. Please try again later.',
+          showRetry: true,
+          showSignIn: false,
+        });
+      } else {
+        authUi.renderSignedOut({
+          title: 'Sign in required',
+          message: 'Sign in with a staff account to review refunds and open tickets.',
+          loginUrl: auth.login_url,
+        });
+      }
+      return;
+    }
+
+    currentAuth = auth;
+    if (auth.role !== 'staff') {
+      authUi.renderForbidden({
+        auth,
+        title: 'Staff access required',
+        message: 'This page is only available to support staff. Return to support chat to view your orders.',
+        showHome: true,
+      });
+      return;
+    }
+
+    authUi.renderAuthenticated(auth);
+    if (adminGrid) adminGrid.hidden = false;
+    void refreshAdminLists();
+  } catch (error) {
+    if (requestId !== authRequest) return;
+    currentAuth = null;
+    const status = error instanceof ApiError ? error.status : 0;
+    if (status === 401) {
+      authUi.renderSignedOut({
+        title: 'Your session has expired',
+        message: authErrorCopy(error),
+        showRetry: true,
+      });
+      return;
+    }
+    authUi.renderUnavailable({
+      title: status === 503 ? 'Sign-in is unavailable' : 'Could not check your session',
+      message: authErrorCopy(error),
+      showRetry: true,
+      showSignIn: false,
+    });
+  }
+}
+
+async function handleSignOut() {
+  if (!currentAuth || currentAuth.local_demo) return;
+  authUi.clearError();
+  const outcome = await logoutGate.run(async () => {
+    authUi.setSignOutBusy(true);
+    try {
+      return await api.logout();
+    } finally {
+      authUi.setSignOutBusy(false);
+    }
+  });
+  if (!outcome.ran) return;
+
+  if (outcome.error) {
+    if (outcome.error instanceof ApiError && outcome.error.status === 401) {
+      currentAuth = null;
+      api.clearAuth();
+      clearAdminData();
+      authUi.renderSignedOut({
+        title: 'Your session has ended',
+        message: 'Your session has already expired. Sign in again to continue.',
+      });
+      return;
+    }
+    authUi.showError(authErrorCopy(outcome.error, { context: 'logout' }));
+    return;
+  }
+
+  if (!outcome.value?.ok) {
+    authUi.showError('Could not sign out. Please try again.');
+    return;
+  }
+
+  currentAuth = null;
+  api.clearAuth();
+  clearAdminData();
+  authUi.renderSignedOut({
+    title: 'You have signed out',
+    message: 'Sign in with a staff account to review refunds and open tickets.',
+  });
 }
 
 async function decide(refundId, decision) {
+  if (!currentAuth || currentAuth.role !== 'staff') return;
   if (decisionGate.busy) return;
   clearFeedback();
+  const epoch = authEpoch;
   const outcomePromise = decisionGate.run(async () => {
     const verb = decision === 'approved' ? 'Approving' : 'Rejecting';
     refundsStatus.textContent = `${verb} refund #${refundId}…`;
@@ -88,12 +254,27 @@ async function decide(refundId, decision) {
   refundsList.setAttribute('aria-busy', 'true');
 
   const outcome = await outcomePromise;
+  if (epoch !== authEpoch) return;
   refundsList.setAttribute('aria-busy', 'false');
   updateControls();
   if (!outcome.ran) return;
   refundsStatus.textContent = '';
   if (outcome.error) {
+    if (outcome.error instanceof ApiError && outcome.error.status === 401) {
+      handleSessionExpired();
+      return;
+    }
     showAdminError(errorText(outcome.error));
+    return;
+  }
+  if (outcome.value.authError) {
+    if (outcome.value.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+    handleForbidden(new ApiError(outcome.value.message, { status: outcome.value.status }), {
+      roleDenied: !/csrf/i.test(outcome.value.message || ''),
+    });
     return;
   }
   if (outcome.value.ok) {
@@ -178,7 +359,9 @@ function renderRefunds() {
 }
 
 async function loadRefunds() {
+  if (!currentAuth || currentAuth.role !== 'staff') return { ok: false, authError: true };
   const requestId = ++refundsRequest;
+  const epoch = authEpoch;
   refundsLoading = true;
   refundsError.hidden = true;
   refundsStatus.textContent = 'Loading pending refunds…';
@@ -191,13 +374,21 @@ async function loadRefunds() {
   let outcome = { ok: false };
   try {
     const fresh = await api.listPendingRefunds();
-    if (requestId !== refundsRequest) return { ok: false, superseded: true };
+    if (requestId !== refundsRequest || epoch !== authEpoch) return { ok: false, superseded: true };
     refunds = fresh;
     renderRefunds();
     refundsStatus.textContent = '';
     outcome = { ok: true };
   } catch (error) {
-    if (requestId !== refundsRequest) return { ok: false, superseded: true };
+    if (requestId !== refundsRequest || epoch !== authEpoch) return { ok: false, superseded: true };
+    if (error instanceof ApiError && error.status === 401) {
+      handleSessionExpired();
+      return { ok: false, authError: true };
+    }
+    if (error instanceof ApiError && error.status === 403) {
+      handleForbidden(error, { roleDenied: true });
+      return { ok: false, authError: true };
+    }
     refunds = [];
     replaceChildren(document, refundsList, []);
     refundsErrorMessage.textContent = errorText(error);
@@ -205,7 +396,7 @@ async function loadRefunds() {
     refundsStatus.textContent = '';
     outcome = { ok: false, error: errorText(error) };
   } finally {
-    if (requestId === refundsRequest) {
+    if (requestId === refundsRequest && epoch === authEpoch) {
       refundsLoading = false;
       refundsList.setAttribute('aria-busy', 'false');
       updateControls();
@@ -261,7 +452,9 @@ function renderTickets() {
 }
 
 async function loadTickets() {
+  if (!currentAuth || currentAuth.role !== 'staff') return { ok: false, authError: true };
   const requestId = ++ticketsRequest;
+  const epoch = authEpoch;
   ticketsError.hidden = true;
   ticketsStatus.textContent = 'Loading open tickets…';
   ticketsList.setAttribute('aria-busy', 'true');
@@ -272,13 +465,21 @@ async function loadTickets() {
   let outcome = { ok: false };
   try {
     const fresh = await api.listOpenTickets();
-    if (requestId !== ticketsRequest) return { ok: false, superseded: true };
+    if (requestId !== ticketsRequest || epoch !== authEpoch) return { ok: false, superseded: true };
     tickets = fresh;
     renderTickets();
     ticketsStatus.textContent = '';
     outcome = { ok: true };
   } catch (error) {
-    if (requestId !== ticketsRequest) return { ok: false, superseded: true };
+    if (requestId !== ticketsRequest || epoch !== authEpoch) return { ok: false, superseded: true };
+    if (error instanceof ApiError && error.status === 401) {
+      handleSessionExpired();
+      return { ok: false, authError: true };
+    }
+    if (error instanceof ApiError && error.status === 403) {
+      handleForbidden(error, { roleDenied: true });
+      return { ok: false, authError: true };
+    }
     tickets = [];
     replaceChildren(document, ticketsList, []);
     ticketsErrorMessage.textContent = errorText(error);
@@ -286,7 +487,7 @@ async function loadTickets() {
     ticketsStatus.textContent = '';
     outcome = { ok: false, error: errorText(error) };
   } finally {
-    if (requestId === ticketsRequest) {
+    if (requestId === ticketsRequest && epoch === authEpoch) {
       ticketsList.setAttribute('aria-busy', 'false');
     }
   }
@@ -308,5 +509,11 @@ refundsRetry.addEventListener('click', () => {
 ticketsRetry.addEventListener('click', () => {
   void loadTickets();
 });
+authUi.signOutButton?.addEventListener('click', () => {
+  void handleSignOut();
+});
+authUi.retryButton?.addEventListener('click', () => {
+  void bootstrapAuth();
+});
 
-void refreshAdminLists();
+void bootstrapAuth();

@@ -1,4 +1,5 @@
 const CONVERSATION_KEY = 'quickbite.conversation_id';
+const CUSTOMER_CONVERSATION_PREFIX = 'quickbite.conversation_id.customer.';
 const CONVERSATION_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 function fallbackId() {
@@ -15,12 +16,41 @@ export function isValidConversationId(value) {
   return typeof value === 'string' && CONVERSATION_PATTERN.test(value);
 }
 
-export function getOrCreateConversationId(storage, generate = fallbackId) {
+export function conversationStorageKey(auth) {
+  if (!auth || !auth.authenticated) return null;
+  if (auth.local_demo) return CONVERSATION_KEY;
+  if (auth.customer && Number.isInteger(auth.customer.id)) {
+    return `${CUSTOMER_CONVERSATION_PREFIX}${auth.customer.id}`;
+  }
+  return null;
+}
+
+export function clearConversationId(storage, key = CONVERSATION_KEY) {
+  if (!storage || typeof storage.removeItem !== 'function') return;
+  if (key) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // Storage can be unavailable in private modes.
+    }
+  }
+  if (key !== CONVERSATION_KEY) {
+    try {
+      storage.removeItem(CONVERSATION_KEY);
+    } catch {
+      // Ignore storage removal errors.
+    }
+  }
+}
+
+export function getOrCreateConversationId(storage, generate = fallbackId, key = CONVERSATION_KEY) {
   let existing = null;
-  try {
-    existing = storage.getItem(CONVERSATION_KEY);
-  } catch {
-    existing = null;
+  if (storage && key) {
+    try {
+      existing = storage.getItem(key);
+    } catch {
+      existing = null;
+    }
   }
   if (isValidConversationId(existing)) return existing;
 
@@ -34,10 +64,12 @@ export function getOrCreateConversationId(storage, generate = fallbackId) {
   }
   if (!candidate) candidate = `qb-${Date.now().toString(36)}`;
 
-  try {
-    storage.setItem(CONVERSATION_KEY, candidate);
-  } catch {
-    // Storage can be unavailable in private modes; the in-page ID still works.
+  if (storage && key) {
+    try {
+      storage.setItem(key, candidate);
+    } catch {
+      // Storage can be unavailable in private modes; the in-page ID still works.
+    }
   }
   return candidate;
 }
@@ -106,9 +138,21 @@ export async function submitRefundDecision({ api, refundId, decision, refresh })
   try {
     result = await api.decideRefund(refundId, decision);
   } catch (error) {
-    const refreshed = await refreshSucceeded(refresh);
+    const status = error && typeof error.status === 'number' ? error.status : 0;
     const detail = error instanceof Error ? error.message : 'Unknown error';
-    const stale = Boolean(error && (error.status === 404 || error.status === 409));
+    if (status === 401 || status === 403) {
+      return {
+        ok: false,
+        stale: false,
+        refreshed: false,
+        refreshFailed: false,
+        authError: true,
+        status,
+        message: detail,
+      };
+    }
+    const refreshed = await refreshSucceeded(refresh);
+    const stale = Boolean(status === 404 || status === 409);
     const notes = [];
     if (stale) {
       notes.push(

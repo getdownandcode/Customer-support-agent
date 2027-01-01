@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <div id="support-workspace">
     <a class="skip-link" href="#main">Skip to content</a>
 
     <header class="site-header">
@@ -19,8 +20,11 @@
           </div>
         </div>
         <nav class="site-nav" aria-label="Primary">
-          <span class="demo-chip">Local demo</span>
-          <a class="nav-link" href="admin.html">Admin</a>
+          <span id="demo-chip" class="demo-chip" hidden>Local demo</span>
+          <span id="account-name" class="account-name" hidden></span>
+          <a id="admin-link" class="nav-link" href="admin.html" hidden>Admin</a>
+          <a id="sign-in-link" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
+          <button id="sign-out-button" class="button button--quiet button--compact" type="button" hidden>Sign out</button>
         </nav>
       </div>
     </header>
@@ -36,6 +40,16 @@
         </div>
 
         <div class="chat-surface">
+          <section id="auth-panel" class="auth-panel" aria-live="polite" hidden>
+            <p id="auth-panel-title" class="auth-panel__title"></p>
+            <p id="auth-panel-message" class="auth-panel__message"></p>
+            <div class="auth-panel__actions">
+              <a id="auth-panel-signin" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
+              <button id="auth-panel-retry" class="button button--quiet button--compact" type="button" hidden>Try again</button>
+            </div>
+          </section>
+          <div id="auth-error" class="feedback feedback--error" role="alert" hidden></div>
+
           <div id="chat-load-error" class="feedback feedback--error" role="alert" hidden>
             <p id="chat-load-error-message"></p>
             <button id="chat-retry" class="button button--quiet" type="button">Try again</button>
@@ -78,6 +92,7 @@
                 maxlength="4000"
                 placeholder="Type your message…"
                 aria-describedby="chat-hint"
+                disabled
               ></textarea>
               <button
                 id="chat-send"
@@ -103,23 +118,25 @@
         <div class="orders-sidebar__header">
           <div>
             <h2 id="orders-title">Your orders</h2>
-            <p class="orders-sidebar__subtitle">Demo customer account</p>
+            <p id="orders-subtitle" class="orders-sidebar__subtitle"></p>
           </div>
-          <button id="orders-refresh" class="button button--quiet" type="button">Refresh</button>
+          <button id="orders-refresh" class="button button--quiet" type="button" disabled>Refresh</button>
         </div>
         <p id="orders-status" class="status-line" role="status" aria-live="polite"></p>
         <div id="orders-error" class="feedback feedback--error" role="alert" hidden>
           <p id="orders-error-message"></p>
           <button id="orders-retry" class="button button--quiet" type="button">Try again</button>
         </div>
-        <div id="orders-list" class="orders-list" aria-busy="true"></div>
+        <div id="orders-list" class="orders-list" aria-busy="false"></div>
       </aside>
     </main>
 
     <footer class="site-footer">
-      <p>Local demo — demo customer only, no sign-in required.</p>
+      <p id="site-footer-text">QuickBite order support.</p>
     </footer>
 
+    </div>
+    <div id="refund-dialog-root" class="refund-overlay" hidden></div>
     <script type="module" src="app.js"></script>
   </body>
 </html>

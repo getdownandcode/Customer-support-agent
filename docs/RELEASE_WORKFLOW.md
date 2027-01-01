@@ -18,11 +18,28 @@ the same account. Native approving-review count is therefore zero; the separate
 required **Owner approval** check supplies the explicit owner approval.
 
 The Vercel project was Git-disconnected when this configuration was prepared.
-Connect it only after the deployment setup and this release configuration have
-landed through reviewed PRs on `main`. Connecting before then can deploy an older,
-incomplete main tree. Existing feature branches must include the main-only
+Keep it disconnected until the entire reviewed stack has landed on `main`,
+including the OIDC backend and sign-in UI, guided refunds and release-readiness
+fixes. The OIDC backend removes the old password flow before its UI layer lands;
+intermediate stack commits must not deploy to Production. After the final merge,
+record the final main SHA, configure OIDC, apply all migrations and pass the hosted
+preparation check from that revision before connecting Git. Connecting earlier
+can deploy an incomplete tree. Existing feature branches must include the main-only
 `vercel.json` before pushing; the config is evaluated from the pushed revision.
 
 Direct CLI/API deployments are separate from Git automation and must not be used
 to deploy unreviewed work. Repository owners can change protection/project settings;
 this workflow does not remove their administrative authority.
+
+
+For a stack, merge the lowest PR first, retarget the next PR to `main`, then wait
+for its fresh CI and Owner approval run on the final head. Repeat in dependency
+order. A chat instruction to ship does not replace the manual Actions environment
+approval. Do not approve that environment through automation or bypass protection.
+
+
+For coupled changes that must ship together, assemble the tested final tree into
+one combined PR against main before requesting Owner approval. Retain component
+PRs as review history and close them as superseded once the combined PR exists.
+This avoids repeatedly restacking and approving intermediate revisions. The
+combined PR still requires the same CI, review and manual Owner approval gate.

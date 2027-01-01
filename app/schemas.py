@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -114,3 +114,20 @@ class RefundDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: Literal["approved", "rejected"]
+
+
+class RefundPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: int = Field(strict=True, ge=1, le=2_147_483_647)
+    reason: RefundReason
+    item_ids: list[Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]] = Field(
+        default_factory=list,
+        max_length=100,
+    )
+
+
+class RefundConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_token: str = Field(min_length=1, max_length=128)

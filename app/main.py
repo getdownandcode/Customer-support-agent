@@ -1,7 +1,7 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -10,13 +10,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from app.access import DemoAccess
+from app.access import AuthGuard, is_admin_path
 from app.agent.llm import LLMError
-from app.api import admin, chat, orders
+from app.api import admin, auth, chat, orders, refunds
+from app.api.dependencies import require_staff
 from app.api.errors import public_error
 from app.config import PROJECT_ROOT, get_settings
 from app.db import get_engine, init_db
 from app.rag.ingest import EmbeddingError, ingest_policies
+from app.services.auth import NO_STORE_HEADERS
 
 logger = logging.getLogger(__name__)
 WEB_DIR = PROJECT_ROOT / "web"
@@ -24,6 +26,9 @@ WEB_DIR = PROJECT_ROOT / "web"
 
 class WebFiles(StaticFiles):
     async def get_response(self, path, scope):
+        # Belt-and-suspenders: never serve admin assets through the public static mount.
+        if is_admin_path("/" + path):
+            return JSONResponse({"detail": "Staff access required."}, 403, headers=NO_STORE_HEADERS)
         response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-cache"
         return response
@@ -58,7 +63,7 @@ def health() -> JSONResponse:
 
 def create_app() -> FastAPI:
     app = FastAPI(title="QuickBite Support", version="0.1.0", lifespan=lifespan)
-    app.add_middleware(DemoAccess)
+    app.add_middleware(AuthGuard)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, _error: RequestValidationError):
@@ -77,13 +82,24 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": detail}, status, headers=headers)
 
     app.add_api_route("/health", health, methods=["GET"])
+    app.include_router(auth.router)
     app.include_router(chat.router)
     app.include_router(orders.router)
+    app.include_router(refunds.router)
     app.include_router(admin.router)
 
-    @app.get("/admin", include_in_schema=False)
+    @app.get("/admin", include_in_schema=False, dependencies=[Depends(require_staff)])
+    @app.get("/admin.html", include_in_schema=False, dependencies=[Depends(require_staff)])
     def admin_page() -> FileResponse:
-        return FileResponse(WEB_DIR / "admin.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(WEB_DIR / "admin.html", headers=NO_STORE_HEADERS)
+
+    @app.get("/admin.js", include_in_schema=False, dependencies=[Depends(require_staff)])
+    def admin_script() -> FileResponse:
+        return FileResponse(
+            WEB_DIR / "admin.js",
+            media_type="text/javascript",
+            headers=NO_STORE_HEADERS,
+        )
 
     app.mount("/", WebFiles(directory=WEB_DIR, html=True), name="web")
     return app

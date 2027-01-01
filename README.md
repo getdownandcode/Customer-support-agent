@@ -40,18 +40,19 @@ when either API-key setting is empty; local Python commands require the explicit
 
 Only localhost ports 8000 and 55432 are exposed. The app and Postgres each have a
 256 MiB container limit; Docker's VM, T3 Code and the OS use additional memory.
-This is a local demo: customer 1 is selected by the server, and admin has no login.
+Compose explicitly enables local demo mode: the server selects customer 1 and
+allows local admin. Hosted deployments require OIDC sign-in and a provisioned staff
+role; `LOCAL_DEMO_MODE` must remain unset on Vercel.
 
 ## Vercel Hobby
 
 Deployment files are included for Vercel's native Python/FastAPI runtime. Use a
-managed PostgreSQL database with pgvector, hosted API keys and a shared demo
-password. Follow the [Vercel handoff](docs/VERCEL_DEPLOYMENT.md) to prepare the
+managed PostgreSQL database with pgvector, hosted API keys and OIDC sign-in. Follow the [Vercel handoff](docs/VERCEL_DEPLOYMENT.md) to prepare the
 database, configure Preview/Production and verify SSE. Hosted cold starts do not
 seed or index data.
 
 **Live demo:** [QuickBite Support](https://quickbite-support-rosy.vercel.app/)
-(shared demo password required; contact the repository owner for access).
+(deployment access/configuration is managed by the repository owner).
 
 ## Try it
 
@@ -59,7 +60,9 @@ seed or index data.
 - “Cancel my latest order” proposes cancelling order 1003. Reply “Yes” in a later
   turn to execute it, or “No” to keep the order.
 - “My order 1004 had the wrong item” → “The Rs 180 one” → “Yes” creates an approved refund.
-- A damaged Rs 450 item goes to admin review; cold food refunds Rs 50.
+- Use **Request a refund** on an order card to select items, check eligibility and
+  confirm the server proposal without chat. A damaged Rs 450 item goes to admin
+  review; cold food refunds Rs 50.
 - A late order refunds its delivery fee only when more than 30 minutes past ETA.
 - Never-arrived and duplicate-refund cases go to a human. Order 2001 belongs to
   another customer and is inaccessible from chat.

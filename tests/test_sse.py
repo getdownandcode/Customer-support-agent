@@ -15,6 +15,8 @@ from app import main
 from app.agent import loop
 from app.agent.llm import LLMRequestError
 from app.api import stream
+from app.config import get_settings
+from app.db import get_session
 from app.models import Message, Order, OrderStatus, Refund, Ticket
 from app.schemas import ChatRequest
 
@@ -289,9 +291,18 @@ def test_transport_send_failure_rolls_back_and_releases_capacity(streaming, monk
 def test_stream_route_rejects_customer_override_and_scopes_order_access(
     streaming, monkeypatch, engine
 ):
+    monkeypatch.setenv("LOCAL_DEMO_MODE", "1")
+    get_settings.cache_clear()
     model = ScriptedLLM(tool("get_order", order_id=2001), {"content": "Order not found."})
     monkeypatch.setattr(loop, "OpenAICompatibleClient", lambda: model)
-    client = TestClient(main.create_app())
+    app = main.create_app()
+
+    def request_session():
+        with Session(engine, expire_on_commit=False) as db, db.begin():
+            yield db
+
+    app.dependency_overrides[get_session] = request_session
+    client = TestClient(app)
     forged = client.post(
         "/api/chat/stream",
         json={
