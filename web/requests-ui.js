@@ -26,6 +26,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   let detailEpoch = 0;
   let cursor = null;
   let selected = null;
+  let filterNavigation = false;
   const errors = { list: null, detail: null };
   let listStatus = '';
   let items = [];
@@ -129,7 +130,8 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
 
   async function open(kind, id, { focus = true } = {}) {
     if (!active) return;
-    selected = { kind, id };
+    focus = focus || Boolean(selected?.kind === kind && selected?.id === id && selected.focusPending);
+    selected = { kind, id, focusPending: focus };
     const epoch = ++detailEpoch;
     clearError('detail');
     list.hidden = true;
@@ -160,11 +162,13 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       if (!request.events.length) card.appendChild(node('p', 'No recorded events.', {}, 'muted'));
       replaceChildren(doc, detail, [card]);
       if (focus) detailHeading.focus();
+      selected.focusPending = false;
     } catch (error) {
       if (!active || epoch !== detailEpoch) return;
       replaceChildren(doc, detail, []);
       setError(error, () => open(kind, id), 'detail');
       if (focus && active) retry.focus();
+      if (active) selected.focusPending = false;
     } finally {
       if (active && epoch === detailEpoch) detail.setAttribute('aria-busy', 'false');
     }
@@ -184,9 +188,11 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   }
 
   function navigate(hash, { focus = true } = {}) {
+    const preserveFilterFocus = hash === '#requests' && filterNavigation;
+    filterNavigation = false;
     const match = /^#requests\/(refund|ticket)\/([1-9]\d*)$/.exec(hash || '');
     if (match) return open(match[1], Number(match[2]), { focus });
-    showList({ focus: focus && hash === '#requests' });
+    showList({ focus: focus && hash === '#requests' && !preserveFilterFocus });
   }
 
   refresh.addEventListener('click', () => {
@@ -199,6 +205,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   });
   back.addEventListener('click', () => { showList({ focus: true }); });
   for (const control of [filterKind, filterStatus]) control.addEventListener('change', () => {
+    filterNavigation = true;
     onNavigate('#requests');
     showList();
     void load();
@@ -226,6 +233,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       listEpoch += 1;
       detailEpoch += 1;
       selected = null;
+      filterNavigation = false;
       cursor = null;
       items = [];
       errors.list = null;

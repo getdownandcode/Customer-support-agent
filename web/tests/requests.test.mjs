@@ -284,3 +284,38 @@ test('stale tracking 401 cannot clear a newly bootstrapped CSRF token', async ()
   await api.logout();
   assert.equal(logoutToken, 'new-csrf');
 });
+
+test('tracking GETs carry the bootstrapped session token', async () => {
+  const calls = [];
+  const api = createApi(async (url, options) => {
+    calls.push({ url, options });
+    const body = url === '/api/auth/me' ? {
+      authenticated: true, local_demo: false, role: 'customer', customer: { id: 1, name: 'A' },
+      csrf_token: 'session-a', login_url: '/auth/login', auth_configured: true,
+    } : url.includes('/refund/') ? refundDetail : { items: [], next_cursor: null };
+    return new Response(JSON.stringify(body));
+  });
+  await api.getMe();
+  await api.listRequests();
+  await api.getRequest('refund', 4);
+  for (const { options } of calls.slice(1)) assert.equal(options.headers['X-CSRF-Token'], 'session-a');
+});
+
+test('refresh preserves pending detail navigation focus and filter hash preserves select focus', async () => {
+  const first = createDeferred();
+  const second = createDeferred();
+  let detailCalls = 0;
+  const page = setup({ async getRequest() { return ++detailCalls === 1 ? first.promise : second.promise; } });
+  await page.ui.start();
+  const opening = page.ui.navigate('#requests/refund/4');
+  const refreshing = page.ui.refresh();
+  second.resolve(refundDetail);
+  await refreshing;
+  assert.equal(page.el('request-detail').querySelectorAll('h3')[0].focusCount, 1);
+  first.resolve(refundDetail);
+  await opening;
+  page.el('requests-kind').value = 'refund';
+  await page.el('requests-kind').dispatchEvent({ type: 'change' });
+  await page.ui.navigate('#requests');
+  assert.equal(page.el('requests-title').focusCount, 0);
+});

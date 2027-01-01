@@ -287,6 +287,7 @@ function clearPrivateData({ preserveDraft = false } = {}) {
 }
 
 function handleSessionExpired() {
+  authRequest += 1;
   api.clearAuth();
   currentAuth = null;
   clearPrivateData({ preserveDraft: true });
@@ -300,6 +301,7 @@ function handleSessionExpired() {
 
 async function bootstrapAuth() {
   const requestId = ++authRequest;
+  currentAuth = null;
   clearPrivateData({ preserveDraft: true });
   authUi.renderLoading();
   setChatStatus('Checking your session…', { active: true });
@@ -366,16 +368,18 @@ async function bootstrapAuth() {
 
 async function handleSignOut() {
   if (!currentAuth || currentAuth.local_demo) return;
+  const epoch = authEpoch;
+  const requestId = authRequest;
   authUi.clearError();
   const outcome = await logoutGate.run(async () => {
     authUi.setSignOutBusy(true);
     try {
       return await api.logout();
     } finally {
-      authUi.setSignOutBusy(false);
+      if (epoch === authEpoch && requestId === authRequest) authUi.setSignOutBusy(false);
     }
   });
-  if (!outcome.ran) return;
+  if (!outcome.ran || epoch !== authEpoch || requestId !== authRequest) return;
 
   if (outcome.error) {
     if (outcome.error instanceof ApiError && outcome.error.status === 401) {

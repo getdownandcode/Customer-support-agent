@@ -2,8 +2,8 @@
 
 QB-003 is delivered in [PR #24](https://github.com/getdownandcode/Customer-support-agent/pull/24),
 overriding the backlog's proposed two-PR
-split. The PR is for owner inspection; merge to main and Vercel Production release
-are on hold pending the owner's go-ahead. The branch starts from the reviewed
+split. The owner approved fixes, verification, merge and Production deployment
+after code review. The branch starts from the reviewed
 QB-001/QB-002 release in PR #23; no feature branch is deployed to Production.
 
 ## Delivered
@@ -51,15 +51,17 @@ Separate Standards and Spec review passes checked the full implementation agains
 main and the ticket. Findings corrected before handoff: extreme timestamp cursors
 now return 422, filtering from a detail updates the URL before returning to the
 list, and delayed initial loading cannot replace a newer route or account lifecycle.
-Regression tests cover each case. Both final rechecks found no remaining actionable findings. Review and CI results
+Regression tests cover each case. The initial reviews were followed by a GPT-6.2 xhigh code review. Its findings
+were fixed: session-generation guards, separate error/retry states, Back/deep-link
+focus, public database snapshots, cross-tab session binding and logout lifecycle
+guards. Targeted regressions cover those paths. Final re-review and CI results
 are recorded on the PR.
 
 ## Release
 
 Code review and final GitHub checks are recorded on the ticket's single PR.
-Merge and Production deployment have not been performed. After the owner gives
-the go-ahead, record the merge SHA, hosted migration/readiness and live read-only
-smoke results on that same PR. Apply
+Merge and deployment require passing final CI and the hosted schema migration.
+Record the merge SHA, hosted readiness and live smoke results on the same PR. Apply
 0005 before release; hosted builds/cold starts never migrate or reset data.
 Do not create requests or review real customer records merely to smoke-test
 Production. Mutating scenarios use isolated/disposable test data.

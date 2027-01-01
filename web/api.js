@@ -582,10 +582,10 @@ function applyCsrfHeader(headers, method, csrfToken) {
 async function requestJson(
   fetchImpl,
   url,
-  { method = 'GET', body, cache, csrfToken = null, onUnauthorized } = {}
+  { method = 'GET', body, cache, csrfToken = null, onUnauthorized, bindSession = false } = {}
 ) {
   const headers = { Accept: 'application/json' };
-  applyCsrfHeader(headers, method, csrfToken);
+  applyCsrfHeader(headers, bindSession ? 'POST' : method, csrfToken);
   const options = { method, headers };
   if (cache) options.cache = cache;
   if (body !== undefined) {
@@ -713,12 +713,12 @@ export function createApi(fetchImpl, baseUrl = '') {
       if (kind) query.set('kind', kind);
       if (status) query.set('status', status);
       const suffix = query.size ? `?${query}` : '';
-      return parseRequestPage(await json(`/api/requests${suffix}`, { cache: 'no-store' }));
+      return parseRequestPage(await json(`/api/requests${suffix}`, { cache: 'no-store', bindSession: true }));
     },
 
     async getRequest(kind, id) {
       if (!['refund', 'ticket'].includes(kind) || !Number.isSafeInteger(id) || id < 1) throw malformed();
-      return parseRequestDetail(await json(`/api/requests/${kind}/${id}`, { cache: 'no-store' }));
+      return parseRequestDetail(await json(`/api/requests/${kind}/${id}`, { cache: 'no-store', bindSession: true }));
     },
 
     async previewRefund({ order_id, reason, item_ids }) {

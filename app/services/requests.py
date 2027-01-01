@@ -131,35 +131,54 @@ def get_request(
     ):
         raise RequestNotFoundError("Request not found.")
     with session_scope(session) as db:
+        model = Refund if kind == "refund" else Ticket
+        public = [
+            model.id,
+            model.order_id,
+            Refund.amount if kind == "refund" else literal(None).label("amount"),
+            Refund.reason if kind == "refund" else Ticket.summary.label("reason"),
+            model.status,
+            model.created_at,
+        ]
+        event_fields = [
+            RequestEvent.id.label("event_id"),
+            RequestEvent.kind.label("event_kind"),
+            RequestEvent.status.label("event_status"),
+            RequestEvent.customer_message,
+            RequestEvent.created_at.label("event_created_at"),
+        ]
+        stmt = select(*public, *event_fields).select_from(model)
         if kind == "refund":
             stmt = (
-                select(Refund, RequestEvent)
-                .join(Order, Order.id == Refund.order_id)
+                stmt.join(Order, Order.id == Refund.order_id)
                 .where(Order.customer_id == customer_id, Refund.id == request_id)
                 .outerjoin(RequestEvent, RequestEvent.refund_id == Refund.id)
             )
         else:
-            stmt = (
-                select(Ticket, RequestEvent)
-                .where(Ticket.customer_id == customer_id, Ticket.id == request_id)
-                .outerjoin(RequestEvent, RequestEvent.ticket_id == Ticket.id)
+            stmt = stmt.where(Ticket.customer_id == customer_id, Ticket.id == request_id).outerjoin(
+                RequestEvent, RequestEvent.ticket_id == Ticket.id
             )
-        # Read current status and timeline together so a concurrent review cannot mix snapshots.
-        rows = db.execute(
-            stmt.order_by(RequestEvent.id).execution_options(populate_existing=True)
-        ).all()
+        # Column snapshots avoid stale ORM instances without overwriting caller-owned edits.
+        rows = db.execute(stmt.order_by(RequestEvent.id)).mappings().all()
         if not rows:
             raise RequestNotFoundError("Request not found.")
-        request = rows[0][0]
-        events = [RequestEventOut.model_validate(event) for _, event in rows if event is not None]
+        events = [
+            RequestEventOut(
+                id=row["event_id"],
+                kind=row["event_kind"],
+                status=row["event_status"],
+                customer_message=row["customer_message"],
+                created_at=row["event_created_at"],
+            )
+            for row in rows
+            if row["event_id"] is not None
+        ]
         return RequestDetail(
             kind=kind,
-            id=request.id,
-            order_id=request.order_id,
-            amount=request.amount if kind == "refund" else None,
-            reason=request.reason if kind == "refund" else request.summary,
-            status=request.status,
-            created_at=request.created_at,
+            **{
+                key: rows[0][key]
+                for key in ("id", "order_id", "amount", "reason", "status", "created_at")
+            },
             legacy_history=not any(event.kind == "created" for event in events),
             events=events,
         )

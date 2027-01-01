@@ -746,3 +746,30 @@ test('chat 403 CSRF error on SSE preserves draft without auto-retry and admin 40
   assert.equal(adminPage.document.getElementById('refresh-lists').disabled, true);
   assert.equal(adminPage.document.getElementById('auth-panel-title').textContent, 'Staff access required');
 });
+
+test('late logout 401 cannot clear a newly bootstrapped account', async () => {
+  const logout = createDeferred();
+  const tracking = createDeferred();
+  let meCalls = 0;
+  const page = await loadPage({ script: 'app.js', htmlFile: 'index.html', caseId: 'logout-new-account',
+    responder(call) {
+      if (call.url === '/api/auth/me') return jsonResponse(++meCalls === 1 ? customerMe : staffMe);
+      if (call.url === '/api/orders' || call.url.startsWith('/api/chat/')) return jsonResponse([]);
+      if (call.url === '/api/requests') return meCalls === 1 ? tracking.promise : jsonResponse({ items: [], next_cursor: null });
+      if (call.url === '/api/auth/logout') return logout.promise;
+      return detailResponse('Unexpected', 404);
+    },
+  });
+  const el = id => page.document.getElementById(id);
+  await waitFor(() => !el('chat-input').disabled);
+  const signingOut = el('sign-out-button').click();
+  tracking.resolve(detailResponse('Expired', 401));
+  await waitFor(() => !el('auth-panel-retry').hidden);
+  await el('auth-panel-retry').click();
+  await waitFor(() => !el('chat-input').disabled && el('account-name').textContent.includes('Priya'));
+  logout.resolve(detailResponse('Old session expired', 401));
+  await signingOut;
+  assert.equal(el('account-name').hidden, false);
+  assert.match(el('account-name').textContent, /Priya/);
+  assert.equal(el('chat-input').disabled, false);
+});

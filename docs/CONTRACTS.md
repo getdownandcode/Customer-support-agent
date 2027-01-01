@@ -221,7 +221,10 @@ to the orchestrator instead of editing files outside their ownership.
 ## Request tracking (QB-003)
 
 These are additive interfaces; existing chat, guided-refund and admin contracts
-are unchanged. All tracking reads require the current customer session, use
+are unchanged. Tracking GETs additionally send the bootstrapped session's
+`X-CSRF-Token` to bind the tab to that session. A missing/mismatched token returns
+401 before reading any request, preventing account-switch pagination from mixing
+cached accounts. Explicit local demo retains its existing bypass. Reads use
 `Cache-Control: no-store` and make no LLM/embedding calls.
 
 - `GET /api/requests?limit=20&cursor=...&kind=refund|ticket&status=...` returns
@@ -241,7 +244,8 @@ are unchanged. All tracking reads require the current customer session, use
 - `GET /api/requests/{kind}/{id}` returns the summary plus `legacy_history` and
   `events: [{id, kind, status, customer_message, created_at}]`, ordered by event
   ID (transaction order within that request). Current status and events are
-  read in one SQL statement. Missing and other-customer requests share 404.
+  read as public column snapshots in one SQL statement, without refreshing or
+  overwriting caller-owned ORM objects. Missing and other-customer requests share 404.
 - Migration `0005_request_events` adds constrained refund-or-ticket event targets.
   Cancellation, chat/guided refunds, handoffs and ticket creation write a creation
   event in the mutation transaction. Refund review writes a reviewed event under

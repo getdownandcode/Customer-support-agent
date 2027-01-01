@@ -304,4 +304,48 @@ def test_postgres_detail_refreshes_cached_request_status(session, engine):
     detail = get_request(1, "refund", refund_id, session=session)
     assert detail.status == "approved"
     assert detail.events[-1].status == detail.status
-    assert cached.status == RefundStatus.APPROVED
+    assert cached.status == RefundStatus.PENDING
+
+
+def test_detail_snapshot_does_not_overwrite_unflushed_caller_edits(session):
+    ticket = create_ticket(1, "Stored summary", session=session)
+    session.commit()
+    event = session.scalar(select(RequestEvent).where(RequestEvent.ticket_id == ticket.id))
+    ticket.summary = "Unflushed summary"
+    event.customer_message = "Unflushed message"
+    with session.no_autoflush:
+        detail = get_request(1, "ticket", ticket.id, session=session)
+    assert detail.reason == "Stored summary"
+    assert detail.events[0].customer_message == "Support request opened."
+    assert ticket.summary == "Unflushed summary"
+    assert event.customer_message == "Unflushed message"
+
+
+def test_tracking_read_is_bound_to_bootstrapped_session(client, monkeypatch, engine):
+    from app.services.auth import create_auth_session
+    from app.services.identity import provision_identity
+
+    for name, value in {
+        "LOCAL_DEMO_MODE": "0",
+        "PUBLIC_BASE_URL": "http://testserver",
+        "OIDC_ISSUER": "https://id.example",
+        "OIDC_CLIENT_ID": "test",
+        "OIDC_CLIENT_SECRET": "test",
+    }.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    with Session(engine) as db, db.begin():
+        a = provision_identity("https://id.example", "A", customer_id=1, session=db)
+        b = provision_identity("https://id.example", "B", customer_id=2, session=db)
+        raw_a, auth_a = create_auth_session(a.id, session=db, ttl_seconds=3600)
+        raw_b, auth_b = create_auth_session(b.id, session=db, ttl_seconds=3600)
+        create_ticket(1, "A only", session=db)
+        other = create_ticket(2, "B only", session=db).id
+    client.cookies.set("qb_session", raw_a)
+    headers = {"X-CSRF-Token": auth_a.csrf_token}
+    assert client.get("/api/requests", headers=headers).json()["items"][0]["reason"] == "A only"
+    client.cookies.set("qb_session", raw_b)
+    for path in ("/api/requests", f"/api/requests/ticket/{other}"):
+        assert client.get(path, headers=headers).status_code == 401
+    fresh = client.get("/api/requests", headers={"X-CSRF-Token": auth_b.csrf_token})
+    assert fresh.status_code == 200 and fresh.json()["items"][0]["reason"] == "B only"
