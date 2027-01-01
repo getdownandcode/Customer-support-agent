@@ -271,6 +271,8 @@ def test_system_prompt_covers_core_agent_guidelines():
     assert "newest" in lower
     assert "clarify" in lower
     assert "confirmation" in lower
+    assert "markdown **bold** sparingly" in lower
+    assert "never emphasize an unverified" in lower
 
 
 # --- OpenAICompatibleClient HTTP tests ---

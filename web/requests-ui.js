@@ -4,7 +4,9 @@ import { formatDateTime, formatRs, refundReasonLabel, refundStatusLabel } from '
 
 export const requestHref = (kind, id) => `#requests/${kind}/${id}`;
 const statusLabel = (status) => status === 'closed' ? 'Resolved' :
-  status === 'open' ? 'Open' : refundStatusLabel(status);
+  status === 'open' ? 'Open' : status === 'pending' ? 'Pending review' : refundStatusLabel(status);
+const statusClass = (status) => ['pending', 'approved', 'rejected', 'open', 'closed'].includes(status)
+  ? `status-badge status-badge--${status}` : 'status-badge';
 const title = (request) => `${request.kind === 'refund' ? 'Refund' : 'Ticket'} #${request.id}`;
 
 export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () => {} }) {
@@ -37,7 +39,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     errorBox.textContent = failure?.message || '';
     errorBox.hidden = !failure;
     retry.hidden = !failure;
-    message.textContent = selected ? 'Request details. Times are local.' : listStatus;
+    message.textContent = selected ? '' : listStatus;
   }
 
   function setError(error, again, view) {
@@ -66,7 +68,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     const card = node('article', null, {}, 'request-card');
     const top = node('div', null, {}, 'request-card__top');
     top.appendChild(node('h3', title(request)));
-    top.appendChild(node('span', statusLabel(request.status), {}, 'status-badge'));
+    top.appendChild(node('span', statusLabel(request.status), {}, statusClass(request.status)));
     card.appendChild(top);
     card.appendChild(node('p', request.order_id ? `Order #${request.order_id}` : 'General support', {}, 'muted'));
     if (request.amount !== null) card.appendChild(node('p', formatRs(request.amount), {}, 'request-amount'));
@@ -85,7 +87,9 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       card.appendChild(link);
       return card;
     }));
-    if (!items.length) list.appendChild(node('p', 'No requests match these filters.', {}, 'placeholder'));
+    if (!items.length) list.appendChild(node('p', filterKind.value || filterStatus.value ?
+      'No requests match these filters.' :
+      'No requests yet. Use chat or request a refund.', {}, 'placeholder'));
     more.hidden = Boolean(selected) || !cursor;
   }
 
@@ -157,22 +161,23 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       const card = summary(request);
       const detailHeading = card.querySelectorAll('h3')[0];
       detailHeading.setAttribute('tabindex', '-1');
-      detailHeading.setAttribute('id', `requests/${kind}/${id}`);
-      card.appendChild(node('h4', 'Request history'));
-      if (request.legacy_history) card.appendChild(node('p',
+      const history = node('section', null, { 'aria-labelledby': 'request-history-title' }, 'request-history');
+      history.appendChild(node('h4', 'Request history', { id: 'request-history-title' }));
+      if (request.legacy_history) history.appendChild(node('p',
         'Limited history: this request predates tracking. Earlier changes and their times are unavailable.',
         {}, 'feedback'));
       const timeline = node('ol', null, { 'aria-label': 'Request history' }, 'request-timeline');
       for (const event of request.events) {
         const entry = node('li');
-        const eventLabel = event.kind === 'reopened' ? 'Reopened' : statusLabel(event.status);
-        entry.appendChild(node('p', eventLabel, {}, 'request-event-status'));
-        entry.appendChild(node('p', event.customer_message));
-        entry.appendChild(time(event.created_at));
+        const eventHeader = node('div', null, {}, 'request-event-header');
+        eventHeader.appendChild(node('p', event.kind === 'reopened' ? 'Reopened' : statusLabel(event.status), {}, 'request-event-status'));
+        eventHeader.appendChild(time(event.created_at));
+        entry.appendChild(eventHeader);
+        entry.appendChild(node('p', event.customer_message, {}, 'request-event-message'));
         timeline.appendChild(entry);
       }
-      card.appendChild(timeline);
-      if (!request.events.length) card.appendChild(node('p', 'No recorded events.', {}, 'muted'));
+      history.appendChild(timeline);
+      if (!request.events.length) history.appendChild(node('p', 'No recorded events.', {}, 'muted'));
       if (request.kind === 'ticket') {
         card.appendChild(node('h4', 'Replies'));
         card.appendChild(node('p', 'Private staff notes are never shown here.', {}, 'muted'));
@@ -234,8 +239,14 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
         });
         card.appendChild(form);
       }
-      replaceChildren(doc, detail, [card]);
-      if (focus) detailHeading.focus();
+      const layout = node('div', null, {}, 'request-detail-grid');
+      layout.appendChild(card);
+      layout.appendChild(history);
+      replaceChildren(doc, detail, [layout]);
+      if (focus) {
+        detailHeading.focus({ preventScroll: true });
+        root.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+      }
       selected.focusPending = false;
     } catch (error) {
       if (active && sessionEpoch === authEpoch && error instanceof ApiError &&
@@ -263,7 +274,10 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     list.hidden = false;
     back.hidden = true;
     more.hidden = !cursor;
-    if (focus) heading.focus();
+    if (focus) {
+      heading.focus({ preventScroll: true });
+      root.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+    }
   }
 
   function navigate(hash, { focus = true } = {}) {
@@ -282,8 +296,21 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     const failure = errors[selected ? 'detail' : 'list'];
     if (failure) void failure.retry();
   });
-  back.addEventListener('click', () => { showList({ focus: true }); });
+  back.addEventListener('click', (event) => {
+    event.preventDefault();
+    onNavigate('#requests');
+    showList({ focus: true });
+  });
+  function syncStatusOptions() {
+    const allowed = filterKind.value === 'refund' ? ['', 'pending', 'approved', 'rejected'] :
+      filterKind.value === 'ticket' ? ['', 'open', 'closed'] : null;
+    if (allowed && !allowed.includes(filterStatus.value)) filterStatus.value = '';
+    for (const option of filterStatus.querySelectorAll('option')) {
+      option.disabled = Boolean(allowed && !allowed.includes(option.value));
+    }
+  }
   for (const control of [filterKind, filterStatus]) control.addEventListener('change', () => {
+    syncStatusOptions();
     filterNavigation = true;
     onNavigate('#requests');
     showList();
@@ -331,6 +358,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       refresh.disabled = true;
       filterKind.value = '';
       filterStatus.value = '';
+      syncStatusOptions();
       filterKind.disabled = true;
       filterStatus.disabled = true;
       message.textContent = 'Sign in to see your requests.';

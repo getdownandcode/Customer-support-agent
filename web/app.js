@@ -39,6 +39,7 @@ const authUi = createAuthUi(document, {
 });
 
 const chatLog = document.getElementById('chat-log');
+const chatContent = document.getElementById('chat-content');
 const chatEmpty = document.getElementById('chat-empty');
 const chatForm = document.getElementById('chat-form');
 const chatInput = document.getElementById('chat-input');
@@ -50,6 +51,10 @@ const chatLoadErrorMessage = document.getElementById('chat-load-error-message');
 const chatRetry = document.getElementById('chat-retry');
 const sampleButtons = Array.from(document.querySelectorAll('[data-sample-question]'));
 
+const supportMain = document.getElementById('support-main');
+const ordersDrawer = document.getElementById('orders-drawer');
+const ordersToggle = document.getElementById('orders-toggle');
+const ordersClose = document.getElementById('orders-close');
 const ordersList = document.getElementById('orders-list');
 const ordersSubtitle = document.getElementById('orders-subtitle');
 const ordersStatus = document.getElementById('orders-status');
@@ -88,7 +93,7 @@ const refundUi = createRefundUi(document, {
 function autoGrowInput() {
   if (!chatInput.style || typeof chatInput.scrollHeight !== 'number') return;
   chatInput.style.height = 'auto';
-  const nextHeight = Math.min(Math.max(chatInput.scrollHeight, 44), 160);
+  const nextHeight = Math.min(Math.max(chatInput.scrollHeight, 40), 144);
   chatInput.style.height = `${nextHeight}px`;
 }
 
@@ -110,19 +115,22 @@ function errorText(error) {
 
 function scrollChatToEnd() {
   const behavior = preferences?.matches ? 'auto' : 'smooth';
-  if (typeof chatLog.scrollTo === 'function') {
-    chatLog.scrollTo({ top: chatLog.scrollHeight, behavior });
+  if (typeof chatContent.scrollTo === 'function') {
+    chatContent.scrollTo({ top: chatContent.scrollHeight, behavior });
   } else {
-    chatLog.scrollTop = chatLog.scrollHeight;
+    chatContent.scrollTop = chatContent.scrollHeight;
   }
 }
 
 function renderSources(view) {
-  const section = createEl(document, 'section', {
+  const section = createEl(document, 'details', {
     className: 'message__sources',
     attrs: { 'aria-label': 'Sources for this answer' },
   });
-  section.appendChild(createEl(document, 'h4', { className: 'message__subheading', text: 'Sources' }));
+  section.appendChild(createEl(document, 'summary', {
+    className: 'message__source-summary',
+    text: `Sources (${view.sources.length})`,
+  }));
   const list = createEl(document, 'ul', { className: 'source-list' });
   for (const source of view.sources) {
     const item = createEl(document, 'li', { className: 'source-item' });
@@ -679,7 +687,7 @@ function renderOrder(order) {
 function renderOrders() {
   if (orders.length === 0) {
     replaceChildren(document, ordersList, [
-      createEl(document, 'p', { className: 'placeholder', text: 'No orders to show yet.' }),
+      createEl(document, 'p', { className: 'placeholder', text: 'No orders on this account yet. You can still ask about QuickBite policies.' }),
     ]);
     return;
   }
@@ -741,7 +749,7 @@ chatInput.addEventListener('keydown', (event) => {
 for (const button of sampleButtons) {
   button.addEventListener('click', () => {
     if (!composerEnabled || sendGate.busy) return;
-    chatInput.value = button.textContent.trim();
+    chatInput.value = button.getAttribute('data-sample-question') || button.textContent.trim();
     autoGrowInput();
     syncSendButton();
     hideChatError();
@@ -751,6 +759,32 @@ for (const button of sampleButtons) {
 chatRetry.addEventListener('click', () => {
   void loadHistory();
 });
+
+function setOrdersOpen(open) {
+  // Move focus before applying inert on close; opening is explicitly user initiated.
+  if (!open) ordersToggle.focus();
+  supportMain.setAttribute('data-orders-open', String(open));
+  ordersToggle.setAttribute('aria-expanded', String(open));
+  ordersDrawer.setAttribute('aria-hidden', String(!open));
+  if (open) {
+    ordersDrawer.removeAttribute('inert');
+    ordersClose.focus({ preventScroll: true });
+  } else {
+    ordersDrawer.setAttribute('inert', '');
+  }
+}
+
+ordersToggle.addEventListener('click', () => {
+  setOrdersOpen(ordersToggle.getAttribute('aria-expanded') !== 'true');
+});
+ordersClose.addEventListener('click', () => setOrdersOpen(false));
+ordersDrawer.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    setOrdersOpen(false);
+  }
+});
+
 ordersRefresh.addEventListener('click', () => {
   void loadOrders({ refreshing: orders.length > 0 });
 });

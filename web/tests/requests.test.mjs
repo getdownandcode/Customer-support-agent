@@ -121,8 +121,9 @@ test('customer reply errors are shown without clearing the thread', async () => 
 });
 
 test('cards, timeline and legacy requests render safely and map closed to resolved', async () => {
+  let returnedHash = null;
   const page = setup({ async getRequest(kind) { return kind === 'ticket' ?
-    { ...ticket, legacy_history: true, events: [] } : refundDetail; } });
+    { ...ticket, legacy_history: true, events: [] } : refundDetail; } }, { onNavigate(hash) { returnedHash = hash; } });
   await page.ui.start();
   assert.match(page.el('requests-list').textContent, /Rs 450/);
   assert.match(page.el('requests-list').textContent, /Resolved/);
@@ -131,12 +132,15 @@ test('cards, timeline and legacy requests render safely and map closed to resolv
   await page.ui.navigate('#requests/refund/4');
   const detail = page.el('request-detail');
   assert.match(detail.textContent, /Approved.*Rs 450.*Wrong item.*Request history.*Pending.*Recorded <script>.*Approved/s);
+  assert.equal(detail.querySelectorAll('.request-detail-grid').length, 1);
+  assert.equal(detail.querySelectorAll('.request-history').length, 1);
   assert.equal(detail.querySelectorAll('script').length, 0);
   assert.equal(detail.querySelectorAll('h3')[0].focusCount, 1);
   assert.equal(detail.querySelectorAll('time')[1].getAttribute('datetime'), refund.created_at);
   await page.ui.navigate('#requests/ticket/5');
   assert.match(detail.textContent, /Resolved.*Limited history.*No recorded events/s);
   await page.el('requests-back').click();
+  assert.equal(returnedHash, '#requests');
   assert.equal(detail.hidden, true);
   assert.equal(page.el('requests-title').focusCount, 1);
   assert.equal(page.el('requests-list').hidden, false);
@@ -215,7 +219,7 @@ test('committed chat/handoff actions link to requests including after history re
   assert.equal(requestHref(action.requests[0].kind, action.requests[0].id), '#requests/ticket/5');
   assert.deepEqual(actionView({ tool: 'cancel_order', result: { ok: true, data: { refund_id: 4 } } }).requests,
     [{ kind: 'refund', id: 4 }]);
-  assert.match(html, /Refunds are simulated records, not confirmed bank payments/);
+  assert.match(html, /Refund records are simulated, not bank payments/);
   assert.match(html, /<label for="requests-kind">/);
 });
 
@@ -404,4 +408,20 @@ test('current-session 401 clears cached requests even after Back supersedes deta
   await opening;
   assert.equal(page.expired, 1);
   assert.equal(page.el('requests-list').textContent, '');
+});
+
+
+test('incompatible status is cleared when changing request type', async () => {
+  const calls = [];
+  const page = setup({ async listRequests(options) {
+    calls.push(options);
+    return { items: [], next_cursor: null };
+  } });
+  await page.ui.start();
+  page.el('requests-filter-status').value = 'open';
+  page.el('requests-kind').value = 'refund';
+  await page.el('requests-kind').dispatchEvent({ type: 'change' });
+  await waitFor(() => calls.length === 2);
+  assert.equal(page.el('requests-filter-status').value, '');
+  assert.deepEqual(calls[1], { cursor: null, kind: 'refund', status: null });
 });
