@@ -16,9 +16,14 @@ from app.api import stream
 from app.config import PROJECT_ROOT, Settings, get_settings
 from app.models import Customer, DocChunk, Message, Order, OrderStatus, Refund, Ticket
 from app.rag.ingest import EmbeddingError, GeminiEmbedder
+from app.services.auth import create_auth_session
+from app.services.identity import provision_identity
 from scripts import prepare_vercel
 
-PASSWORD = "test-demo-password-for-hosting"
+BASE_URL = "https://demo.example"
+ISSUER = "https://idp.example"
+CLIENT_ID = "quickbite-client"
+CLIENT_SECRET = "test-client-secret-not-live"
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +38,10 @@ def fresh_database_factories():
 @pytest.fixture
 def hosted(monkeypatch):
     monkeypatch.setenv("VERCEL", "1")
-    monkeypatch.setenv("DEMO_ACCESS_PASSWORD", PASSWORD)
+    monkeypatch.setenv("PUBLIC_BASE_URL", BASE_URL)
+    monkeypatch.setenv("OIDC_ISSUER", ISSUER)
+    monkeypatch.setenv("OIDC_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setenv("OIDC_CLIENT_SECRET", CLIENT_SECRET)
     get_settings.cache_clear()
 
 
@@ -122,55 +130,86 @@ def test_hosted_transactions_limit_statement_and_lock_waits(hosted, monkeypatch,
             assert session.scalar(text("SHOW lock_timeout")) == "5s"
 
 
-@pytest.mark.parametrize("path", ["/", "/admin", "/admin.html", "/styles.css", "/api/orders"])
-def test_hosted_access_denied_before_any_database_work(hosted, monkeypatch, path):
+@pytest.mark.parametrize(
+    "path", ["/admin", "/admin.html", "/admin.js", "/api/orders", "/api/admin/refunds"]
+)
+def test_hosted_protected_routes_denied_before_any_database_work_for_anon_session(
+    hosted, monkeypatch, path
+):
     monkeypatch.setattr(main, "get_engine", lambda: pytest.fail("Unexpected database access"))
-    with TestClient(main.create_app()) as client:
+    with TestClient(main.create_app(), base_url=BASE_URL) as client:
         response = client.get(path)
     assert response.status_code == 401
-    assert response.headers["WWW-Authenticate"].startswith("Basic ")
     assert response.headers["Cache-Control"] == "no-store"
 
 
-@pytest.mark.parametrize("authorization", ["Basic !!!", "Bearer fake", "Basic dXNlcjpwYXNz"])
-def test_hosted_access_rejects_malformed_or_wrong_credentials(hosted, authorization):
-    with TestClient(main.create_app()) as client:
-        response = client.get("/", headers={"Authorization": authorization})
+def test_hosted_deprecated_basic_password_does_not_grant_access(hosted, monkeypatch):
+    monkeypatch.setenv("DEMO_ACCESS_PASSWORD", "test-demo-password-for-hosting")
+    get_settings.cache_clear()
+    with TestClient(main.create_app(), base_url=BASE_URL) as client:
+        response = client.get("/api/orders", auth=("quickbite", "test-demo-password-for-hosting"))
     assert response.status_code == 401
 
 
-@pytest.mark.parametrize("password", ["", "too-short"])
-def test_hosted_access_fails_closed_when_password_is_not_configured(hosted, monkeypatch, password):
-    monkeypatch.setenv("DEMO_ACCESS_PASSWORD", password)
+@pytest.mark.parametrize("missing", ["PUBLIC_BASE_URL", "OIDC_ISSUER", "OIDC_CLIENT_SECRET"])
+def test_hosted_access_fails_closed_when_oidc_is_not_configured(hosted, monkeypatch, missing):
+    monkeypatch.delenv(missing)
     get_settings.cache_clear()
-    with TestClient(main.create_app()) as client:
+    with TestClient(main.create_app(), base_url=BASE_URL) as client:
+        assert client.get("/api/orders").status_code == 503
+        assert client.get("/admin").status_code == 503
+        assert client.get("/auth/login").status_code == 503
+        me = client.get("/api/auth/me")
+        assert me.status_code == 200
+        assert me.json()["authenticated"] is False
+        assert me.json()["auth_configured"] is False
+
+
+def test_hosted_rejects_local_demo_mode(hosted, monkeypatch):
+    monkeypatch.setenv("LOCAL_DEMO_MODE", "1")
+    get_settings.cache_clear()
+    with TestClient(main.create_app(), base_url=BASE_URL) as client:
         assert client.get("/").status_code == 503
+        assert client.get("/api/auth/me").status_code == 503
+        assert client.get("/api/orders").status_code == 503
 
 
-def test_hosted_cold_start_and_authenticated_assets_make_no_database_or_embedding_calls(
+def test_hosted_cold_start_and_public_assets_make_no_database_or_embedding_calls(
     hosted, monkeypatch
 ):
     monkeypatch.setattr(main, "get_engine", lambda: pytest.fail("Cold start touched database"))
     monkeypatch.setattr(main, "ingest_policies", lambda **_kw: pytest.fail("Cold start indexed"))
-    with TestClient(main.create_app()) as client:
+    with TestClient(main.create_app(), base_url=BASE_URL) as client:
         for path in (
             "/",
-            "/admin",
-            "/admin.html",
+            "/index.html",
             "/styles.css",
             "/fonts/inter-latin-wght-normal.woff2",
         ):
-            assert client.get(path, auth=("quickbite", PASSWORD)).status_code == 200
-        assert client.get("/", auth=("wrong-user", PASSWORD)).status_code == 401
+            assert client.get(path).status_code == 200
+        me = client.get("/api/auth/me")
+        assert me.status_code == 200
+        assert me.headers["Cache-Control"] == "no-store"
+        assert me.json() == {
+            "authenticated": False,
+            "local_demo": False,
+            "role": None,
+            "customer": None,
+            "csrf_token": None,
+            "login_url": "/auth/login",
+            "auth_configured": True,
+        }
 
 
 def test_health_stays_public_and_reports_connectivity_only(hosted, monkeypatch, engine):
     monkeypatch.setattr(main, "get_engine", lambda: engine)
-    with TestClient(main.create_app()) as client:
+    with TestClient(main.create_app(), base_url=BASE_URL) as client:
         assert client.get("/health").json() == {"status": "ok", "database": "ok"}
 
 
-def test_password_guard_preserves_sse_and_committed_history(hosted, monkeypatch, session, engine):
+def test_hosted_session_and_csrf_preserve_sse_and_committed_history(
+    hosted, monkeypatch, session, engine
+):
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(stream, "get_session_factory", lambda: factory)
     monkeypatch.setattr(
@@ -178,10 +217,22 @@ def test_password_guard_preserves_sse_and_committed_history(hosted, monkeypatch,
         "OpenAICompatibleClient",
         lambda: SimpleNamespace(complete=lambda *_a: {"content": "Ready"}),
     )
+    identity = provision_identity(ISSUER, "hosted-sub", customer_id=1, session=session)
+    raw_token, auth_session = create_auth_session(identity.id, session=session, ttl_seconds=3600)
+    session.commit()
+    cookie_name = get_settings().session_cookie_name()
     payload = {"conversation_id": "vercel-sse", "message": "Hello"}
-    with TestClient(main.create_app()) as client:
-        assert client.post("/api/chat/stream", json=payload).status_code == 401
-        result = client.post("/api/chat/stream", json=payload, auth=("quickbite", PASSWORD))
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "get_session_factory", lambda: factory)
+        with TestClient(main.create_app(), base_url=BASE_URL) as client:
+            assert client.post("/api/chat/stream", json=payload).status_code == 401
+            client.cookies.set(cookie_name, raw_token)
+            assert client.post("/api/chat/stream", json=payload).status_code == 403
+            result = client.post(
+                "/api/chat/stream",
+                json=payload,
+                headers={"X-CSRF-Token": auth_session.csrf_token},
+            )
     assert result.status_code == 200
     assert result.headers["Content-Type"].startswith("text/event-stream")
     assert "event: status\n" in result.text
@@ -317,12 +368,13 @@ def test_readiness_rejects_and_preparation_repairs_zero_policy_vectors(engine):
     assert embedder.calls == 2
 
 
-def test_read_only_check_needs_no_provider_keys_or_demo_password(
+def test_read_only_check_needs_oidc_settings_but_no_provider_keys(
     hosted, monkeypatch, engine, capsys
 ):
     prepare_vercel.prepare_database(engine, embedder=FakeEmbedder())
     monkeypatch.setenv("DATABASE_URL", "postgresql://demo:fake@db.example/demo?sslmode=require")
-    monkeypatch.delenv("DEMO_ACCESS_PASSWORD")
+    monkeypatch.delenv("OIDC_CLIENT_SECRET")
+    monkeypatch.delenv("OIDC_CLIENT_ID")
     get_settings.cache_clear()
     monkeypatch.setattr(prepare_vercel, "get_engine", lambda: engine)
     monkeypatch.setattr(
@@ -330,5 +382,60 @@ def test_read_only_check_needs_no_provider_keys_or_demo_password(
         "prepare_database",
         lambda *_a, **_kw: pytest.fail("Read-only check wrote data"),
     )
+    assert prepare_vercel.main(["--check"]) == 1
+    assert "Hosted settings are incomplete" in capsys.readouterr().err
+    monkeypatch.setenv("OIDC_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setenv("OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    get_settings.cache_clear()
     assert prepare_vercel.main(["--check"]) == 0
     assert "16 current policy sections" in capsys.readouterr().out
+
+
+def test_prepare_validation_requires_oidc_and_rejects_local_demo_mode(hosted, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://demo:fake@db.example/demo?sslmode=require")
+    monkeypatch.setenv("LLM_API_KEY", "fake-llm")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "fake-embed")
+    get_settings.cache_clear()
+    prepare_vercel.validate_settings(get_settings(), check_only=False)
+
+    monkeypatch.setenv("LOCAL_DEMO_MODE", "1")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="LOCAL_DEMO_MODE"):
+        prepare_vercel.validate_settings(get_settings(), check_only=False)
+    with pytest.raises(ValueError, match="LOCAL_DEMO_MODE"):
+        prepare_vercel.validate_settings(get_settings(), check_only=True)
+
+    monkeypatch.delenv("LOCAL_DEMO_MODE")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://demo.example")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="https"):
+        prepare_vercel.validate_settings(get_settings(), check_only=False)
+
+
+@pytest.mark.parametrize("damage", ["old_revision", "missing_auth_table"])
+def test_readiness_rejects_incomplete_schema_without_writing(engine, damage):
+    from alembic import command
+    from alembic.config import Config
+
+    from app.db import MIGRATIONS_DIR
+
+    prepare_vercel.prepare_database(engine, embedder=FakeEmbedder())
+    with engine.begin() as connection:
+        if damage == "old_revision":
+            cfg = Config()
+            cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+            cfg.attributes["connection"] = connection
+            command.downgrade(cfg, "0003_auth_sessions")
+        else:
+            # Deliberately keep the head stamp but remove an empty required auth table.
+            schema = (connection.get_execution_options().get("schema_translate_map") or {}).get(
+                None
+            )
+            table = f'"{schema}".auth_login_states' if schema else "auth_login_states"
+            connection.execute(text(f"DROP TABLE {table}"))
+    with Session(engine) as session:
+        with pytest.raises(prepare_vercel.PreparationError, match="schema is missing or outdated"):
+            prepare_vercel.check_database(session)
+        assert session.scalar(select(func.count()).select_from(Order)) == 6
+        assert session.scalar(select(func.count()).select_from(DocChunk)) == 16
+        assert not session.new and not session.dirty and not session.deleted

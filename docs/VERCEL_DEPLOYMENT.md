@@ -3,15 +3,17 @@
 The app has been deployed by the owner at
 [QuickBite Support](https://quickbite-support-rosy.vercel.app/). This guide describes
 the **Vercel Hobby** setup and repeatable preparation of its database. Git remains
-disconnected until the deployment setup and release workflow are reviewed and
-merged into `main`; connecting Git can trigger a deployment automatically.
+disconnected until the entire reviewed stack, including auth backend, sign-in UI,
+guided refunds and release-readiness fixes, is merged into `main`. Connecting Git
+can trigger a deployment automatically. Intermediate stack revisions are not a
+release: the auth backend alone cannot be used by the older browser client.
 Follow [the release workflow](RELEASE_WORKFLOW.md) for all future changes.
 
 ## What runs where
 
 ```mermaid
 flowchart LR
-    Browser[Browser: shared demo password] --> App[Vercel Python / FastAPI]
+    Browser[Browser: OIDC sign-in and session] --> App[Vercel Python / FastAPI]
     App --> DB[(Managed Postgres + pgvector)]
     App --> Chat[Hosted chat API]
     App --> Embeddings[Hosted embedding API]
@@ -61,22 +63,26 @@ also excludes environment files from uploads. Keep values out of PRs and logs.
 | `EMBEDDING_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` |
 | `EMBEDDING_API_KEY` | Gemini API key with embedding access |
 | `EMBEDDING_MODEL` | `gemini-embedding-001`; the app requests 384 dimensions |
-| `DEMO_ACCESS_PASSWORD` | Random password, at least 16 characters; HTTP Basic username is `quickbite` |
+| `PUBLIC_BASE_URL` | Production app origin using HTTPS, without a path |
+| `OIDC_ISSUER` | Exact HTTPS provider issuer, preserving any trailing slash |
+| `OIDC_CLIENT_ID` | Registered OIDC application client ID |
+| `OIDC_CLIENT_SECRET` | OIDC application secret |
+| `OIDC_SCOPES` | `openid profile email` (must include `openid`) |
 | `VERCEL` | Set `1` in the local hosted-mode file; supplied automatically by Vercel |
 
 The same Gemini key may fill both API-key settings. Set these explicit variables:
 the Docker-only fallback from `GEMINI_API_KEY` does not apply on Vercel. Do not set
 `POLICIES_DIR` to a Mac path; the bundled default points to `docs/policies/`.
 
-All pages, assets and API routes require the shared password in hosted mode, except
-`/health`. Missing or short passwords fail closed with 503. The browser's password
-prompt covers same-origin API and SSE requests. Static CDN promotion is disabled in
-`pyproject.toml` so `/admin.html` and other assets cannot bypass this guard.
+Register `<PUBLIC_BASE_URL>/auth/callback` with the OIDC provider. Keep
+`LOCAL_DEMO_MODE` unset on Vercel; hosted demo bypass fails closed. The old
+`DEMO_ACCESS_PASSWORD` is ignored. See [AUTH_SETUP.md](AUTH_SETUP.md).
 
-This is a password for the whole demo, including admin, not separate customer/admin
-accounts. Share it only with trusted reviewers; everyone uses customer 1 and can
-review simulated refunds. Real payments and public customer authentication remain
-outside this demo's scope.
+The public UI shell and assets load without a session. Customer APIs require
+sign-in, scope data to the current customer, and require `X-CSRF-Token` on unsafe
+requests. Admin pages/assets/APIs require an explicitly provisioned staff identity.
+New identities receive new customer accounts without access to demo customer 1.
+Real payments remain simulated.
 
 ## 2. Prepare the database once
 
@@ -96,11 +102,13 @@ of the six demo orders, their owner or item lines is rejected without reseeding.
 Restore the missing rows or use a separate empty demo database; preparation never
 repairs partial operational data by resetting it. A partial or incompatible legacy
 schema is refused without stamping. Seed and index writes roll back together if
-indexing fails; newly applied migrations may remain. `--check` verifies all demo
-orders and their ownership, compares policy content/model and validates stored
-vectors; it makes no model calls or data changes and needs no API keys or demo
-password. It still requires `VERCEL=1` and an explicit TLS database URL. It cannot
-certify model availability.
+indexing fails; newly applied migrations may remain. `--check` verifies the code's
+current Alembic head and required auth/proposal tables in the active schema, all
+demo orders and ownership, policy content/model, and stored vectors. It makes no
+model calls or data changes and needs no chat/embedding API keys. It requires
+`VERCEL=1`, an explicit TLS database URL and valid OIDC configuration, including
+client credentials. This checks configuration presence, not live provider/model
+availability. Current code requires migration `0004_refund_proposals`.
 
 Builds and hosted cold starts never run migrations, create tables, seed data or call
 embedding APIs. After changing policies, the embedding model or the schema, rerun
@@ -129,8 +137,13 @@ The deploying agent should:
    3.12 and Fluid compute enabled. The entrypoint is `app/main.py` / `app.main:app`.
 4. Add the environment settings above to Preview and Production with their
    respective database URLs. Finish preparation/checks for the intended database.
-5. Deploy a preview, perform the smoke checks below, then deploy Production when
-   satisfied. Use the dashboard or Vercel CLI in the intended account. Do not
+5. Merge the complete combined PR through review and passing CI while Git
+   stays disconnected. After the final merge, record the final `main` SHA, rerun
+   preparation from that revision, then connect Git with Production branch `main`.
+   Only that complete reviewed revision may deploy to Production. Do not deploy a
+   feature branch or an intermediate stack revision to Production. Optional
+   previews use separate data and the same reviewed combined code.
+6. Run the smoke checks below and record the deployed SHA and results. Do not
    upgrade the plan to resolve a misconfiguration.
 
 ```sh
@@ -151,15 +164,21 @@ belong to the deploying agent; local tests cannot establish platform behavior.
 
 - `/health` returns 200 when PostgreSQL is reachable; it does not certify schema,
   policy indexing or model availability. Use the preparation `--check` for data.
-- `/`, `/admin`, `/admin.html`, assets and `/api/orders` challenge unauthenticated
-  requests with 401. With `quickbite` and the shared password, pages and fonts load.
+- `/` and public assets load signed out. `/api/orders` returns 401 without a
+  session. Sign in through the configured provider and verify the account controls.
+- A newly signed-in customer sees only their orders/history and receives 403 on
+  admin routes. Explicitly provision staff and verify admin access. Sign out and
+  verify the previous session no longer grants API access.
 - Ask “Where's my order?” and a policy question. Markdown renders as readable text,
   the policy reply cites a source, and reloading preserves the conversation.
 - Inspect POST `/api/chat/stream` in browser Network tools: it returns
   `text/event-stream`, progress/heartbeat frames, then one `result` after commit.
 - In the disposable preview database, cancel order 1003 with a later confirmation;
   refresh orders and verify the state persists. Test a Rs 450 item refund on order
-  1004 and review it in `/admin`. Do not mutate Production just to smoke-test it.
+  1004 using the guided flow: preview/dismiss creates no refund, confirm creates
+  one pending refund, and retry returns the same result. Review it as staff in
+  `/admin`. Test stale/expired proposals and a handoff with disposable data.
+  Do not mutate Production just to smoke-test it.
 - Stop/reload a request and verify history reconciliation. If a stream is interrupted
   near commit, inspect history/orders before retrying a mutation.
 
@@ -176,7 +195,7 @@ off the final event even if a transaction committed; the existing browser histor
 reconciliation handles uncertain outcomes. Four streams are allowed **per function
 instance**, not globally; provider/database quotas still constrain traffic.
 
-For 503s, check the password length, database URL, preparation result and provider
+For 503s, check OIDC configuration, the database URL, preparation result and provider
 quotas without printing credentials. A 504 usually needs investigation of provider
 latency, database locks or the function duration/Fluid compute setting. Re-run a
 read-only check before retrying setup. Redeploy after changing Vercel environment
@@ -187,7 +206,7 @@ Configuration follows Vercel's [FastAPI integration](https://vercel.com/docs/fra
 and [Python runtime](https://vercel.com/docs/functions/runtimes/python). The local
 Docker path keeps its startup/indexing behavior and container limits.
 
-## Local validation for this handoff
+## Historical hosted-runtime validation
 
 - PostgreSQL: **370 passed**, including all 41 deployment tests.
 - SQLite: **362 passed, 8 PostgreSQL-only skips**.
@@ -198,3 +217,9 @@ Docker path keeps its startup/indexing behavior and container limits.
   `/api/orders` returned 200.
 - No Vercel build/deployment, managed database preparation or new live-model eval
   was run. The deploying agent must validate those against the supplied services.
+
+
+The counts above predate QB-001/QB-002. The current release record must report the
+new final revision's tests and smoke results; these historical counts do not
+certify the current deployment. This change does not provision a provider,
+configure hosted secrets, prepare the managed database or deploy Production.

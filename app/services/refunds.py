@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -202,6 +203,133 @@ def _compute_refund_amount(
     return order.delivery_fee, None
 
 
+@dataclass
+class RefundEvaluation:
+    outcome: str
+    message: str
+    amount: int | None = None
+    refund_status: RefundStatus | None = None
+    handoff_kind: str | None = None
+    existing_refund: Refund | None = None
+    refusal: Result | None = None
+
+    def signature(self) -> dict:
+        return {
+            "outcome": self.outcome,
+            "amount": self.amount,
+            "refund_status": self.refund_status,
+            "handoff_kind": self.handoff_kind,
+            "existing_refund_id": self.existing_refund.id if self.existing_refund else None,
+            "existing_refund_status": self.existing_refund.status if self.existing_refund else None,
+        }
+
+
+def _evaluate_refund(
+    db: Session,
+    *,
+    order: Order,
+    reason: RefundReason,
+    item_ids: list[int] | None,
+    now: datetime,
+) -> RefundEvaluation:
+    """Read-only rules shared by chat and guided confirmation."""
+    existing = db.scalar(
+        select(Refund).where(Refund.order_id == order.id).execution_options(populate_existing=True)
+    )
+    if existing is not None:
+        return RefundEvaluation(
+            "handoff",
+            f"Order {order.id} already has refund #{existing.id} "
+            f"({existing.status.value}). Our team can investigate via a support ticket.",
+            handoff_kind="duplicate",
+            existing_refund=existing,
+        )
+    if reason == RefundReason.NOT_ARRIVED:
+        return RefundEvaluation(
+            "handoff",
+            f"Our team needs to investigate order {order.id} reported as never arrived.",
+            handoff_kind="not_arrived",
+        )
+    amount, refusal = _compute_refund_amount(order, reason, item_ids, now)
+    if refusal is not None or amount is None:
+        return RefundEvaluation("ineligible", refusal.message, refusal=refusal)
+    status = RefundStatus.APPROVED if amount <= AUTO_APPROVAL_LIMIT else RefundStatus.PENDING
+    message = (
+        f"Refund of Rs {amount} is eligible for automatic approval."
+        if status == RefundStatus.APPROVED
+        else f"Refund of Rs {amount} requires team review (amounts above Rs {AUTO_APPROVAL_LIMIT})."
+    )
+    return RefundEvaluation("eligible", message, amount=amount, refund_status=status)
+
+
+def _execute_refund(
+    db: Session,
+    *,
+    order: Order,
+    reason: RefundReason,
+    evaluation: RefundEvaluation,
+    now: datetime,
+) -> Result:
+    """Execute an evaluation under the caller's order lock; never commit."""
+    if evaluation.outcome == "ineligible":
+        return evaluation.refusal
+    if evaluation.handoff_kind == "duplicate":
+        return _duplicate_handoff(
+            db,
+            customer_id=order.customer_id,
+            order_id=order.id,
+            reason=reason,
+            existing_refund=evaluation.existing_refund,
+        )
+    if evaluation.handoff_kind == "not_arrived":
+        ticket = create_ticket(
+            customer_id=order.customer_id,
+            order_id=order.id,
+            summary=f"Order {order.id} reported as never arrived.",
+            session=db,
+        )
+        return Result(
+            ok=False,
+            message=(
+                f"Order {order.id} reported as never arrived. "
+                f"Ticket #{ticket.id} has been raised for our team to investigate."
+            ),
+            data={
+                "order_id": order.id,
+                "ticket_id": ticket.id,
+                "handoff": True,
+                "reason": reason.value,
+            },
+        )
+    refund = Refund(
+        order_id=order.id,
+        amount=evaluation.amount,
+        reason=reason.value,
+        status=evaluation.refund_status,
+        created_at=now,
+    )
+    with db.begin_nested():
+        db.add(refund)
+        db.flush()
+    message = (
+        f"Refund of Rs {refund.amount} for order {order.id} has been approved."
+        if refund.status == RefundStatus.APPROVED
+        else f"Refund request of Rs {refund.amount} for order {order.id} is pending team review "
+        f"(amounts above Rs {AUTO_APPROVAL_LIMIT} require manual approval)."
+    )
+    return Result(
+        ok=True,
+        message=message,
+        data={
+            "order_id": order.id,
+            "refund_id": refund.id,
+            "amount": refund.amount,
+            "refund_status": refund.status.value,
+            "reason": refund.reason,
+        },
+    )
+
+
 def request_refund(
     customer_id: int,
     order_id: int,
@@ -212,109 +340,36 @@ def request_refund(
 ) -> Result:
     """Calculate eligibility, amount and approval in code, and persist atomically."""
     now = _to_utc(utc_now())
-
     with session_scope(session) as db:
         order = _get_owned_order(db, customer_id, order_id, for_update=True)
         if order is None:
             return Result(ok=False, message="Order not found.", data={})
-
         if not isinstance(reason, str):
             return Result(
-                ok=False,
-                message="Unsupported refund reason.",
-                data={"order_id": order.id},
+                ok=False, message="Unsupported refund reason.", data={"order_id": order.id}
             )
         try:
-            normalized_reason = RefundReason(reason)
+            reason = RefundReason(reason)
         except ValueError:
             return Result(
                 ok=False,
                 message=f"Unsupported refund reason: {reason}.",
                 data={"order_id": order.id},
             )
-
-        existing_refund = db.scalar(select(Refund).where(Refund.order_id == order.id))
-        if existing_refund is not None:
+        evaluation = _evaluate_refund(db, order=order, reason=reason, item_ids=item_ids, now=now)
+        try:
+            return _execute_refund(db, order=order, reason=reason, evaluation=evaluation, now=now)
+        except IntegrityError:
+            existing = db.scalar(select(Refund).where(Refund.order_id == order.id))
+            if existing is None:
+                raise
             return _duplicate_handoff(
                 db,
                 customer_id=customer_id,
                 order_id=order.id,
-                reason=normalized_reason,
-                existing_refund=existing_refund,
+                reason=reason,
+                existing_refund=existing,
             )
-
-        if normalized_reason == RefundReason.NOT_ARRIVED:
-            ticket = create_ticket(
-                customer_id=customer_id,
-                order_id=order.id,
-                summary=f"Order {order.id} reported as never arrived.",
-                session=db,
-            )
-            return Result(
-                ok=False,
-                message=(
-                    f"Order {order.id} reported as never arrived. "
-                    f"Ticket #{ticket.id} has been raised for our team to investigate."
-                ),
-                data={
-                    "order_id": order.id,
-                    "ticket_id": ticket.id,
-                    "handoff": True,
-                    "reason": normalized_reason.value,
-                },
-            )
-
-        amount, refusal = _compute_refund_amount(order, normalized_reason, item_ids, now)
-        if refusal is not None or amount is None:
-            return refusal or Result(
-                ok=False,
-                message="Order is not eligible for a refund.",
-                data={"order_id": order.id},
-            )
-
-        status = RefundStatus.APPROVED if amount <= AUTO_APPROVAL_LIMIT else RefundStatus.PENDING
-        refund = Refund(
-            order_id=order.id,
-            amount=amount,
-            reason=normalized_reason.value,
-            status=status,
-            created_at=now,
-        )
-        try:
-            with db.begin_nested():
-                db.add(refund)
-                db.flush()
-        except IntegrityError:
-            existing_refund = db.scalar(select(Refund).where(Refund.order_id == order.id))
-            if existing_refund is not None:
-                return _duplicate_handoff(
-                    db,
-                    customer_id=customer_id,
-                    order_id=order.id,
-                    reason=normalized_reason,
-                    existing_refund=existing_refund,
-                )
-            raise
-
-        if status == RefundStatus.APPROVED:
-            message = f"Refund of Rs {amount} for order {order.id} has been approved."
-        else:
-            message = (
-                f"Refund request of Rs {amount} for order {order.id} is pending team review "
-                f"(amounts above Rs {AUTO_APPROVAL_LIMIT} require manual approval)."
-            )
-
-        return Result(
-            ok=True,
-            message=message,
-            data={
-                "order_id": order.id,
-                "refund_id": refund.id,
-                "amount": refund.amount,
-                "refund_status": refund.status.value,
-                "reason": refund.reason,
-            },
-        )
 
 
 def review_refund(refund_id: int, decision: str, *, session: Session | None = None) -> Result:

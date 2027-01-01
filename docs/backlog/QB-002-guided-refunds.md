@@ -1,6 +1,6 @@
 # QB-002: Guided refund requests
 
-Status: Planned · Priority: P1 · Dependencies: QB-001
+Status: Implemented in combined release PR #23 · Priority: P1 · Dependencies: QB-001
 
 **Goal:** Request a refund through clear order/item/issue cards without composing chat.
 
@@ -29,3 +29,5 @@ Status: Planned · Priority: P1 · Dependencies: QB-001
 
 **Likely scope:** refund services, schemas/API, proposal persistence/migration, web, tests.
 **Validation:** service boundaries, confirmation/retry/concurrency tests and UI mocks.
+
+Implementation and validation: [QB-002-PROGRESS.md](QB-002-PROGRESS.md).

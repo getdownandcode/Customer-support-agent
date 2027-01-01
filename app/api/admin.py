@@ -1,15 +1,14 @@
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path
 from sqlalchemy import select
 
-from app.api.dependencies import SessionDep
+from app.api.dependencies import SessionDep, require_csrf, require_staff
 from app.models import Refund, RefundStatus, Ticket, TicketStatus
 from app.schemas import RefundDecision, RefundOut, Result, TicketOut
 from app.services.refunds import review_refund
 
-# Local demo has no login; Vercel's whole-app password guard also covers these routes.
-router = APIRouter(prefix="/api/admin", tags=["admin"])
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_staff)])
 
 
 @router.get("/refunds")
@@ -20,7 +19,7 @@ def pending_refunds(session: SessionDep) -> list[RefundOut]:
     return [RefundOut.model_validate(refund) for refund in rows]
 
 
-@router.post("/refunds/{refund_id}")
+@router.post("/refunds/{refund_id}", dependencies=[Depends(require_csrf)])
 def decide_refund(
     refund_id: Annotated[int, Path(gt=0, le=2_147_483_647)],
     body: RefundDecision,

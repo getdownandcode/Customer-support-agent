@@ -10,7 +10,7 @@ separate vector service is required.
 | Code | Responsibility |
 |---|---|
 | `app/main.py` | Startup, safe HTTP errors, health and static pages |
-| `app/access.py` | Whole-demo password guard on Vercel; bypassed locally |
+| `app/access.py` | Session ownership, staff-role and CSRF guard; explicit local demo only |
 | `app/api/` | Thin chat, customer-order and local-admin routes |
 | `app/api/stream.py` | SSE progress, worker-lifetime transactions and disconnect cleanup |
 | `app/agent/llm.py` | OpenAI-compatible HTTP client with bounded timeouts/retries |
@@ -77,9 +77,9 @@ on failure. Tool savepoints prevent recoverable errors from poisoning the outer
 transaction. Cancellation and its refund are atomic.
 
 Money is integer rupees and datetimes are UTC. Tables are `customers`, `orders`,
-`order_items`, `refunds`, `tickets`, `messages`, `doc_chunks` and (QB-001 part 1)
-`identities` with unique issuer/subject, a customer FK and a server-controlled
-customer/staff role. Schema changes use versioned Alembic migrations; a fresh
+`order_items`, `refunds`, `tickets`, `messages`, `doc_chunks`, `identities`,
+`auth_sessions`, `auth_login_states` and `refund_proposals`. Identity mappings have
+unique issuer/subject, a customer FK and a server-controlled customer/staff role. Schema changes use versioned Alembic migrations; a fresh
 schema or the compatible seeded legacy schema is adopted without resetting data.
 Messages are scoped by customer and conversation. Assistant metadata stores
 sources, action results and a pending action tied to its message ID. Policy chunks
@@ -113,8 +113,10 @@ applies versioned migrations, seeds only an empty database and indexes policies
 before deployment. The app uses managed PostgreSQL/pgvector through a provider pooler;
 SQLAlchemy retains no idle connections. Hosted requests use shorter provider
 timeouts without automatic retries, plus transaction-local statement/lock limits.
-All hosted pages/assets/API routes except `/health` pass through one shared demo
-password guard. This does not add customer identity or separate admin roles.
+The UI shell/assets are public; customer APIs require OIDC sessions and unsafe
+requests require CSRF. Admin routes/assets require the live DB staff role. Auth
+database transactions run entirely in worker threads so they do not block SSE's
+event loop. Explicit local demo mode is prohibited on Vercel.
 See [Vercel deployment](VERCEL_DEPLOYMENT.md) for exact settings and limitations.
 
 ## HTTP surface
@@ -152,3 +154,15 @@ A shared pacing wrapper limits request cadence. Errors stay in metric denominato
 latency includes that pacing. Mutation audits are separate from the product services,
 and phrase checks cannot establish semantic correctness or production safety.
 See [PHASE2_RESULTS.md](PHASE2_RESULTS.md) for the measured configuration and results.
+
+
+## Guided refund proposals
+
+`app/services/refunds.py` shares a read-only evaluation and locked execution path
+between chat and the guided API. `refund_proposals` stores normalized arguments,
+evaluation/order snapshots, an expiring token hash and the committed outcome.
+`POST /api/refunds/preview` writes only a proposal. `POST /api/refunds/confirm`
+locks the owned order before the proposal, rechecks the rules, and commits the
+refund/ticket and single-use result together. Competing open proposals become
+stale, while retrying a consumed token returns its original result. Both routes
+require customer authentication and CSRF. Hosted cold starts never migrate.

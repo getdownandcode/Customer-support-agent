@@ -127,6 +127,43 @@ to the orchestrator instead of editing files outside their ownership.
 - Schema changes are Alembic revisions with frozen explicit schemas; migrations
   run in explicit setup/preparation, never hosted cold starts.
 
+## Authentication, sessions, and authorization (QB-001 parts 2–3 backend)
+
+- `GET /api/auth/me` is a public `Cache-Control: no-store` bootstrap endpoint
+  returning `{authenticated: boolean, local_demo: boolean, role: "customer" |
+  "staff" | null, customer: {id: int, name: string} | null, csrf_token: string |
+  null, login_url: "/auth/login", auth_configured: boolean}`.
+  - Anonymous requests return `200` with null `role`, `customer`, and `csrf_token`.
+  - Explicit `LOCAL_DEMO_MODE=1` (allowed only off Vercel) returns `200` with
+    `authenticated: true`, `local_demo: true`, `role: "staff"`, the demo customer,
+    and `csrf_token: null`.
+  - Setting `LOCAL_DEMO_MODE=1` on Vercel (`VERCEL=1`) fails closed with `503`.
+- `GET /auth/login` initiates Authlib 1.10 OIDC authorization-code + PKCE (`S256`)
+  sign-in against the fixed configured `PUBLIC_BASE_URL` callback
+  (`<PUBLIC_BASE_URL>/auth/callback`) with a DB-backed single-use state row and
+  `HttpOnly` `SameSite=Lax` browser binding cookie.
+- `GET /auth/callback` consumes the state row atomically, verifies issuer, audience,
+  signature, expiry, and nonce via Authlib, discards raw provider tokens, resolves
+  the verified `(iss, sub)` through `resolve_identity` (always `customer` role for
+  new accounts; provider role claims ignored), rotates any existing session cookie,
+  sets an opaque DB-backed session cookie, and redirects (`303`) to `/`.
+  Cancellation/errors create neither an identity nor a session.
+- `POST /api/auth/logout` revokes the DB session, clears the session cookie, and
+  returns `{ok: true}`. Session-authenticated requests must supply `X-CSRF-Token`.
+- Every unsafe session-authenticated request (`POST /api/chat`,
+  `POST /api/chat/stream`, `POST /api/auth/logout`, `POST /api/admin/refunds/{id}`)
+  must include the session's `X-CSRF-Token` header; missing/mismatched tokens
+  return `403` before mutation or SSE streaming starts.
+- All customer JSON/SSE endpoints require an authenticated session (or explicit
+  local demo mode) and are scoped strictly to the session's live DB `customer_id`.
+- All `/api/admin/*` routes and `/admin`, `/admin.html`, `/admin.js` (plus
+  normalized/encoded aliases) require live DB `identities.role == "staff"`.
+- Error codes: `401` unauthenticated, `403` unauthorized or CSRF failure, `503`
+  missing/invalid auth configuration.
+- `DEMO_ACCESS_PASSWORD` is deprecated and never used as a hosted auth fallback.
+- Migration `0003_auth_sessions` adds `auth_sessions` and `auth_login_states`.
+  Hosted cold starts never run migrations.
+
 ## Streaming chat (Phase 2)
 
 - `POST /api/chat/stream` accepts the same `ChatRequest` as `/api/chat`. The JSON
@@ -147,3 +184,35 @@ to the orchestrator instead of editing files outside their ownership.
 - Streaming is live operational progress with a final committed answer, not raw
   model tokens or a simulated typing animation. Assistant formatting uses safe DOM
   elements; HTML from messages must never execute.
+
+
+## Guided refunds (QB-002)
+
+- `POST /api/refunds/preview` accepts only `{order_id, reason, item_ids?}`. IDs are
+  strict positive integers; selection is normalized to sorted unique item IDs.
+  Ownership comes from the session. Extra amount/status/customer fields return 422.
+- Preview returns `{order_id, reason, item_ids, outcome, message, amount,
+  refund_status, proposal}`. Outcome is `eligible`, `handoff`, or `ineligible`;
+  amount/status are null for handoffs/refusals. Proposal is null for a refusal,
+  otherwise `{token, expires_at}`. No refund or ticket is created by preview.
+- `POST /api/refunds/confirm` accepts only `{proposal_token}` and returns
+  `{proposal_status: "consumed", replayed, result: Result}` after commit. A handoff
+  has `result.ok == false` and `result.data.handoff == true`. Refunds are simulated.
+- Both routes require customer authentication and session CSRF, and use no-store.
+  Unknown, tampered and other-customer tokens return the same 404. Expired tokens
+  return 410, changed proposals 409; these status transitions persist.
+- Migration `0004_refund_proposals` adds customer-bound hashed tokens, normalized
+  arguments, JSON evaluation/order snapshots, expiry/status, result foreign keys
+  and the exact saved Result. Raw tokens are returned once and never persisted.
+  Default lifetime is 600 seconds, configurable by `REFUND_PROPOSAL_TTL_SECONDS`
+  (60–3600). No cleanup process is required for correctness; rows are retained for
+  retry history and will need a retention policy for sustained production traffic.
+- Confirmation locks Order then Proposal, reads the clock after lock acquisition,
+  rechecks shared Python rules and the exact snapshot, and atomically consumes the
+  proposal with its refund/ticket. Other open proposals for that order become stale.
+  A consumed token replays its saved outcome even after expiry or later admin review.
+  Retrying cannot create another refund or ticket. Injected sessions never commit.
+- Existing chat service/tool signatures and refund rules are preserved. Guided
+  preview/confirmation are HTTP-only and never exposed as model tools.
+- Rollback: roll code back before downgrading to `0003_auth_sessions`; downgrade
+  drops only proposal history, preserving refunds, tickets, identity and orders.

@@ -7,6 +7,12 @@ x-app: &app
   cpus: 1.0
   environment:
     DATABASE_URL: postgresql+psycopg://quickbite:quickbite@db:5432/quickbite
+    LOCAL_DEMO_MODE: ${LOCAL_DEMO_MODE:-1}
+    PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+    OIDC_ISSUER: ${OIDC_ISSUER:-}
+    OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+    OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+    OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email}
     LLM_BASE_URL: ${LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai}
     LLM_API_KEY: ${LLM_API_KEY:-${GEMINI_API_KEY:-}}
     LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}

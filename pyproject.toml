@@ -12,11 +12,12 @@ dependencies = [
     "pydantic-settings>=2.7,<3",
     "httpx>=0.28,<1",
     "alembic>=1.13,<2",
+    "authlib>=1.10,<2",
+    "httpx2>=2,<3",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx2>=2,<3",
     "pytest>=8.3,<10",
     "ruff>=0.11,<1",
 ]
@@ -28,7 +29,7 @@ package = false
 entrypoint = "app.main:app"
 
 [tool.vercel.fastapi.static]
-# All files pass through the shared-demo password guard, including /admin.html.
+# All files pass through the server authorization guard, including /admin.html.
 cdn = false
 
 [tool.pytest.ini_options]

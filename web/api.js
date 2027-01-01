@@ -7,6 +7,8 @@ const ORDER_STATUSES = new Set([
 ]);
 const REFUND_STATUSES = new Set(['approved', 'pending', 'rejected']);
 const TICKET_STATUSES = new Set(['open', 'closed']);
+const AUTH_ROLES = new Set(['customer', 'staff']);
+const VALID_LOGIN_URL = '/auth/login';
 
 export class ApiError extends Error {
   constructor(message, { status = 0, retryAfter = null, ambiguous = false, cause } = {}) {
@@ -125,6 +127,53 @@ export function parseResult(value) {
   };
 }
 
+const REFUND_REASONS = new Set(['missing', 'wrong', 'damaged', 'cold', 'late', 'not_arrived']);
+
+export function parseRefundPreview(value) {
+  const data = requireObject(value);
+  const outcome = requireOneOf(data.outcome, new Set(['eligible', 'handoff', 'ineligible']));
+  const amount = data.amount === null ? null : requireInteger(data.amount, { min: 1 });
+  const status = data.refund_status === null ? null :
+    requireOneOf(data.refund_status, new Set(['approved', 'pending']));
+  let proposal = null;
+  if (data.proposal !== null) {
+    const raw = requireObject(data.proposal);
+    const token = requireString(raw.token);
+    const expires = requireString(raw.expires_at);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token) || !Number.isFinite(Date.parse(expires))) {
+      throw malformed();
+    }
+    proposal = { token, expires_at: expires };
+  }
+  if ((outcome === 'ineligible') !== (proposal === null) ||
+      (outcome === 'eligible' ? amount === null || status === null : amount !== null || status !== null)) {
+    throw malformed();
+  }
+  return {
+    order_id: requireInteger(data.order_id, { min: 1 }),
+    reason: requireOneOf(data.reason, REFUND_REASONS),
+    item_ids: requireArray(data.item_ids).map((id) => requireInteger(id, { min: 1 })),
+    outcome, amount, refund_status: status, proposal,
+    message: requireString(data.message),
+  };
+}
+
+export function parseRefundConfirm(value) {
+  const data = requireObject(value);
+  if (data.proposal_status !== 'consumed') throw malformed();
+  const result = parseResult(data.result);
+  requireInteger(result.data.order_id, { min: 1 });
+  if (result.ok) {
+    requireInteger(result.data.refund_id, { min: 1 });
+    requireInteger(result.data.amount, { min: 1 });
+    requireOneOf(result.data.refund_status, new Set(['approved', 'pending']));
+  } else {
+    if (result.data.handoff !== true) throw malformed();
+    requireInteger(result.data.ticket_id, { min: 1 });
+  }
+  return { proposal_status: 'consumed', replayed: requireBoolean(data.replayed), result };
+}
+
 export function parseChatResponse(value, options) {
   const response = requireObject(value, options);
   return {
@@ -189,6 +238,60 @@ export function parseTicket(value) {
 
 export function parseTicketList(value) {
   return requireArray(value).map(parseTicket);
+}
+
+function parseAuthCustomer(value) {
+  if (value === null) return null;
+  const customer = requireObject(value);
+  return {
+    id: requireInteger(customer.id),
+    name: requireString(customer.name),
+  };
+}
+
+function parseCsrfToken(value) {
+  if (value === null) return null;
+  const token = requireString(value);
+  if (!token.trim() || /[\r\n]/.test(token)) throw malformed();
+  return token;
+}
+
+export function parseAuthMe(value) {
+  const data = requireObject(value);
+  const authenticated = requireBoolean(data.authenticated);
+  const localDemo = requireBoolean(data.local_demo);
+  const role = data.role === null ? null : requireOneOf(data.role, AUTH_ROLES);
+  const customer = parseAuthCustomer(data.customer);
+  const csrfToken = parseCsrfToken(data.csrf_token);
+  const loginUrl = requireString(data.login_url);
+  if (loginUrl !== VALID_LOGIN_URL) throw malformed();
+  const authConfigured = requireBoolean(data.auth_configured);
+
+  if (!authenticated) {
+    if (localDemo || role !== null || customer !== null || csrfToken !== null) {
+      throw malformed();
+    }
+  } else {
+    if (role === null) throw malformed();
+    if (role === 'customer' && customer === null) throw malformed();
+    if (localDemo && csrfToken !== null) throw malformed();
+    if (!localDemo && csrfToken === null) throw malformed();
+  }
+
+  return {
+    authenticated,
+    local_demo: localDemo,
+    role,
+    customer,
+    csrf_token: csrfToken,
+    login_url: loginUrl,
+    auth_configured: authConfigured,
+  };
+}
+
+export function parseLogoutResponse(value) {
+  const data = requireObject(value);
+  return { ok: requireBoolean(data.ok) };
 }
 
 function parseRetryAfterHeader(headers) {
@@ -465,9 +568,26 @@ export async function consumeChatSseResponse(response, { onStatus } = {}) {
   }
 }
 
-async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
+function isUnsafeMethod(method) {
+  const upper = String(method || 'GET').toUpperCase();
+  return upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
+}
+
+function applyCsrfHeader(headers, method, csrfToken) {
+  if (isUnsafeMethod(method) && typeof csrfToken === 'string' && csrfToken.length > 0) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+}
+
+async function requestJson(
+  fetchImpl,
+  url,
+  { method = 'GET', body, cache, csrfToken = null, onUnauthorized } = {}
+) {
   const headers = { Accept: 'application/json' };
+  applyCsrfHeader(headers, method, csrfToken);
   const options = { method, headers };
+  if (cache) options.cache = cache;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
@@ -496,7 +616,9 @@ async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
   }
 
   if (!response.ok) {
-    throw parseHttpErrorBody(text, response.status, response.headers);
+    const error = parseHttpErrorBody(text, response.status, response.headers);
+    if (error.status === 401 && typeof onUnauthorized === 'function') onUnauthorized();
+    throw error;
   }
 
   try {
@@ -512,19 +634,67 @@ async function requestJson(fetchImpl, url, { method = 'GET', body } = {}) {
 
 export function createApi(fetchImpl, baseUrl = '') {
   const url = (path) => `${baseUrl}${path}`;
+  let csrfToken = null;
+  const clearAuth = () => {
+    csrfToken = null;
+  };
+  const json = (path, options = {}) =>
+    requestJson(fetchImpl, url(path), {
+      ...options,
+      csrfToken,
+      onUnauthorized: clearAuth,
+    });
 
   return {
+    clearAuth,
+
+    async getMe() {
+      try {
+        const auth = parseAuthMe(await json('/api/auth/me', { cache: 'no-store' }));
+        csrfToken = auth.csrf_token;
+        return auth;
+      } catch (error) {
+        clearAuth();
+        throw error;
+      }
+    },
+
+    async logout() {
+      const result = parseLogoutResponse(await json('/api/auth/logout', { method: 'POST' }));
+      if (result.ok) clearAuth();
+      return result;
+    },
+
     async listOrders() {
-      return parseOrderList(await requestJson(fetchImpl, url('/api/orders')));
+      return parseOrderList(await json('/api/orders'));
+    },
+
+    async previewRefund({ order_id, reason, item_ids }) {
+      return parseRefundPreview(await json('/api/refunds/preview', {
+        method: 'POST', cache: 'no-store', body: { order_id, reason, item_ids },
+      }));
+    },
+
+    async confirmRefund(proposalToken) {
+      const data = await json('/api/refunds/confirm', {
+        method: 'POST', cache: 'no-store', body: { proposal_token: proposalToken },
+      });
+      try {
+        return parseRefundConfirm(data);
+      } catch (cause) {
+        throw new ApiError('The server sent an unexpected response.', {
+          status: 200, ambiguous: true, cause,
+        });
+      }
     },
 
     async getHistory(conversationId) {
       const path = `/api/chat/${encodeURIComponent(conversationId)}`;
-      return parseMessageList(await requestJson(fetchImpl, url(path)));
+      return parseMessageList(await json(path));
     },
 
     async sendChat(conversationId, message) {
-      const data = await requestJson(fetchImpl, url('/api/chat'), {
+      const data = await json('/api/chat', {
         method: 'POST',
         body: { conversation_id: conversationId, message },
       });
@@ -532,12 +702,14 @@ export function createApi(fetchImpl, baseUrl = '') {
     },
 
     async streamChat(conversationId, message, { onStatus, signal } = {}) {
+      const headers = {
+        Accept: 'text/event-stream',
+        'Content-Type': 'application/json',
+      };
+      applyCsrfHeader(headers, 'POST', csrfToken);
       const options = {
         method: 'POST',
-        headers: {
-          Accept: 'text/event-stream',
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({ conversation_id: conversationId, message }),
       };
       if (signal) options.signal = signal;
@@ -560,14 +732,21 @@ export function createApi(fetchImpl, baseUrl = '') {
         } catch {
           text = '';
         }
-        throw parseHttpErrorBody(text, response.status, response.headers);
+        const error = parseHttpErrorBody(text, response.status, response.headers);
+        if (error.status === 401) clearAuth();
+        throw error;
       }
 
-      return consumeChatSseResponse(response, { onStatus });
+      try {
+        return await consumeChatSseResponse(response, { onStatus });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) clearAuth();
+        throw error;
+      }
     },
 
     async listPendingRefunds() {
-      const refunds = parseRefundList(await requestJson(fetchImpl, url('/api/admin/refunds')));
+      const refunds = parseRefundList(await json('/api/admin/refunds'));
       return refunds.filter((refund) => refund.status === 'pending');
     },
 
@@ -576,7 +755,7 @@ export function createApi(fetchImpl, baseUrl = '') {
         throw new Error('Decision must be approved or rejected.');
       }
       const path = `/api/admin/refunds/${encodeURIComponent(refundId)}`;
-      const data = await requestJson(fetchImpl, url(path), {
+      const data = await json(path, {
         method: 'POST',
         body: { decision },
       });
@@ -584,7 +763,7 @@ export function createApi(fetchImpl, baseUrl = '') {
     },
 
     async listOpenTickets() {
-      const tickets = parseTicketList(await requestJson(fetchImpl, url('/api/admin/tickets')));
+      const tickets = parseTicketList(await json('/api/admin/tickets'));
       return tickets.filter((ticket) => ticket.status === 'open');
     },
   };
