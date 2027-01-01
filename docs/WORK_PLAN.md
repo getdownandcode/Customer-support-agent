@@ -1,5 +1,13 @@
 # Orchestration and review plan
 
+## Future work
+
+Use [the feature backlog](backlog/README.md) for new work; the phase instructions
+below record the original build. Each feature requires a focused PR, review of all
+commits/diffs, passing checks, then merge to `main`. Production Vercel deployment
+must follow that reviewed merge. Never deploy an unmerged feature to Production.
+Configure and verify the Git deployment gate through ticket QB-000.
+
 The main Codex orchestrator owns Phase 0, integration and final PR review. It stops
 after each phase to show test results. No worker starts before Phase 0 is reviewed
 and committed. Phase 1 uses one isolated delegated worktree per task; workers never

@@ -3,7 +3,7 @@ name: Owner approval
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
 
 # This workflow checks out no code and has no credentials or deploy commands.
 permissions: {}
