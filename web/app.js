@@ -89,7 +89,7 @@ const refundUi = createRefundUi(document, {
 function autoGrowInput() {
   if (!chatInput.style || typeof chatInput.scrollHeight !== 'number') return;
   chatInput.style.height = 'auto';
-  const nextHeight = Math.min(Math.max(chatInput.scrollHeight, 44), 160);
+  const nextHeight = Math.min(Math.max(chatInput.scrollHeight, 40), 144);
   chatInput.style.height = `${nextHeight}px`;
 }
 
@@ -119,11 +119,14 @@ function scrollChatToEnd() {
 }
 
 function renderSources(view) {
-  const section = createEl(document, 'section', {
+  const section = createEl(document, 'details', {
     className: 'message__sources',
     attrs: { 'aria-label': 'Sources for this answer' },
   });
-  section.appendChild(createEl(document, 'h4', { className: 'message__subheading', text: 'Sources' }));
+  section.appendChild(createEl(document, 'summary', {
+    className: 'message__source-summary',
+    text: `Sources (${view.sources.length})`,
+  }));
   const list = createEl(document, 'ul', { className: 'source-list' });
   for (const source of view.sources) {
     const item = createEl(document, 'li', { className: 'source-item' });

@@ -243,6 +243,10 @@ test('chat controller restores history with formatted Markdown, literal user tex
   assert.equal(assistantNode.querySelectorAll('ol')[0].querySelectorAll('li').length, 2);
   assert.ok(assistantNode.querySelectorAll('strong').some((el) => el.textContent === 'Order #1003'));
   assert.ok(assistantNode.querySelectorAll('strong').some((el) => el.textContent === 'Rs 50'));
+  const sourceDisclosure = assistantNode.querySelectorAll('details').find((el) => el.className === 'message__sources');
+  assert.ok(sourceDisclosure, 'sources remain accessible inside a native disclosure');
+  assert.equal(sourceDisclosure.getAttribute('open'), null, 'sources start collapsed');
+  assert.match(sourceDisclosure.querySelectorAll('summary')[0].textContent, /Sources \(2\)/);
   assert.match(assistantText, /refunds\.md · Cold food/);
   assert.match(assistantText, /delivery\.md · Delivery fee <b>rules<\/b>/);
   assert.match(assistantText, /Refund request/);
