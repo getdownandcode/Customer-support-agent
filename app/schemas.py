@@ -131,3 +131,37 @@ class RefundConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     proposal_token: str = Field(min_length=1, max_length=128)
+
+
+RequestKind = Literal["refund", "ticket"]
+RequestStatus = Literal["pending", "approved", "rejected", "open", "closed"]
+
+
+class RequestSummary(BaseModel):
+    kind: RequestKind
+    id: int
+    order_id: int | None
+    amount: int | None
+    reason: str
+    status: RequestStatus
+    created_at: datetime
+
+
+class RequestEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: Literal["created", "reviewed", "closed"]
+    status: RequestStatus
+    customer_message: str
+    created_at: datetime
+
+
+class RequestDetail(RequestSummary):
+    legacy_history: bool
+    events: list[RequestEventOut]
+
+
+class RequestPage(BaseModel):
+    items: list[RequestSummary]
+    next_cursor: str | None

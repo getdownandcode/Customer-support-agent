@@ -10,6 +10,7 @@ import {
 import { createEl, replaceChildren } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { createRefundUi } from './refund-ui.js';
+import { createRequestsUi, requestHref } from './requests-ui.js';
 import {
   accountDisplayName,
   authErrorCopy,
@@ -69,10 +70,15 @@ let orders = [];
 let ordersRequest = 0;
 let composerEnabled = false;
 
+const requestsUi = createRequestsUi(document, { api, onSessionExpired: handleSessionExpired });
+
 const refundUi = createRefundUi(document, {
   api,
   getOrders: () => orders,
-  onCommitted: () => loadOrders({ refreshing: true }),
+  onCommitted: async () => {
+    void requestsUi.refresh();
+    return loadOrders({ refreshing: true });
+  },
   onSessionExpired: handleSessionExpired,
 });
 
@@ -158,6 +164,12 @@ function renderActions(view) {
     }
     if (action.facts.length) {
       item.appendChild(createEl(document, 'p', { className: 'action-item__facts', text: action.facts.join(' · ') }));
+    }
+    for (const request of action.requests) {
+      item.appendChild(createEl(document, 'a', {
+        text: `Track ${request.kind} #${request.id}`,
+        attrs: { href: requestHref(request.kind, request.id) },
+      }));
     }
     list.appendChild(item);
   }
@@ -245,6 +257,7 @@ function setOrdersPlaceholder(message, subtitle = '') {
 function clearPrivateData({ preserveDraft = false } = {}) {
   authEpoch += 1;
   refundUi.clear();
+  requestsUi.clear();
   historyRequest += 1;
   ordersRequest += 1;
   historyReady = false;
@@ -323,6 +336,7 @@ async function bootstrapAuth() {
     }
     void loadHistory();
     void loadOrders();
+    void requestsUi.start(window.location?.hash);
   } catch (error) {
     if (requestId !== authRequest) return;
     currentAuth = null;
@@ -470,6 +484,7 @@ async function recoverAfterAmbiguousError(error, previousHistory, sentMessage, e
     chatLoadError.hidden = true;
     setChatStatus('Reply recovered from conversation history.');
     void loadOrders({ refreshing: true });
+    void requestsUi.refresh();
     return { shouldFocusInput: false };
   }
 
@@ -482,6 +497,7 @@ async function recoverAfterAmbiguousError(error, previousHistory, sentMessage, e
     showChatError(message);
     showReloadControl(message);
     void loadOrders({ refreshing: true });
+    void requestsUi.refresh();
     return { shouldFocusInput: false };
   }
 
@@ -494,6 +510,7 @@ async function recoverAfterAmbiguousError(error, previousHistory, sentMessage, e
     showChatError(message);
     showReloadControl(message);
     void loadOrders({ refreshing: true });
+    void requestsUi.refresh();
     return { shouldFocusInput: false };
   }
 
@@ -544,8 +561,9 @@ async function handleSubmit(event) {
         autoGrowInput();
       }
       setChatStatus('Reply received.');
-      if (response.actions.some((action) => action.result.ok)) {
+      if (response.actions.some((action) => action.result.ok || action.result.data?.handoff)) {
         void loadOrders({ refreshing: true });
+        void requestsUi.refresh();
       }
       return { shouldFocusInput: false };
     } catch (error) {
@@ -740,3 +758,7 @@ authUi.retryButton?.addEventListener('click', () => {
 });
 
 void bootstrapAuth();
+
+window.addEventListener?.('hashchange', () => {
+  if (currentAuth) void requestsUi.navigate(window.location?.hash);
+});

@@ -86,6 +86,7 @@ async function loadController({
       cache: options.cache,
     };
     calls.push(call);
+    if (url === '/api/requests') return jsonResponse({ items: [], next_cursor: null });
     if (url === '/api/auth/me' && authMe !== undefined) {
       return jsonResponse(authMe);
     }
@@ -224,7 +225,7 @@ test('chat controller restores history with formatted Markdown, literal user tex
 
   assert.deepEqual(
     calls.map((call) => call.url).sort(),
-    ['/api/auth/me', '/api/chat/conv-ui-1', '/api/orders']
+    ['/api/auth/me', '/api/chat/conv-ui-1', '/api/orders', '/api/requests']
   );
   assert.equal(document.getElementById('demo-chip').hidden, false);
   assert.equal(document.getElementById('admin-link').hidden, false);
@@ -247,6 +248,7 @@ test('chat controller restores history with formatted Markdown, literal user tex
   assert.match(assistantText, /Refund request/);
   assert.match(assistantText, /Pending review/);
   assert.match(assistantText, /Refund #12/);
+  assert.equal(assistantNode.querySelectorAll('a').find((link) => link.textContent === 'Track refund #12').getAttribute('href'), '#requests/refund/12');
   assert.match(assistantText, /Amount Rs 450/);
   assert.match(assistantText, /Refund status: Pending/);
   assert.match(assistantText, /Refund request created and pending review\./);

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.db import session_scope
 from app.models import Order, OrderStatus, Refund, RefundStatus, utc_now
 from app.schemas import Result
+from app.services.request_events import record_refund_event
 
 _PG_INT_MAX = 2_147_483_647
 
@@ -117,6 +118,7 @@ def cancel_order(customer_id: int, order_id: int, *, session: Session | None = N
                 order.status = OrderStatus.CANCELLED
                 db.add(refund)
                 db.flush()
+                record_refund_event(db, refund, created=True)
         except IntegrityError:
             existing_refund = db.scalar(select(Refund).where(Refund.order_id == order.id))
             if existing_refund is not None:

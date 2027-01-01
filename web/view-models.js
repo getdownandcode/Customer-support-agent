@@ -94,6 +94,10 @@ export function actionView(action) {
     tone,
     message: typeof result.message === 'string' ? result.message : '',
     facts,
+    requests: [
+      ...(Number.isInteger(data.refund_id) && data.refund_id > 0 ? [{ kind: 'refund', id: data.refund_id }] : []),
+      ...(Number.isInteger(data.ticket_id) && data.ticket_id > 0 ? [{ kind: 'ticket', id: data.ticket_id }] : []),
+    ],
   };
 }
 

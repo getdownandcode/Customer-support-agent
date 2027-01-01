@@ -96,3 +96,18 @@ For Docker: `docker compose exec app python -m scripts.provision_identity ...`.
 For hosted setup: `uv run --env-file .env.vercel.local python -m scripts.provision_identity ...`.
 Never share the shared demo password as a role; roles are enforced by the later
 auth layer.
+
+
+## QB-003 request events
+
+`0005_request_events` adds one event table and its refund/ticket indexes. It does
+not alter, reseed or backfill existing requests. Run the usual preparation against
+the intended hosted database before deploying QB-003; hosted cold starts remain
+read-only setup paths. Ticket 2 code can run against this additive schema, but
+writes from that older code cannot acquire tracking history retroactively.
+
+A representative SQLite and PostgreSQL test upgrades an existing 0004 database,
+checks legacy requests and their limited history, records a review, downgrades to
+0004 and checks the review's current status and existing ticket survive. Downgrade
+drops only events. Roll code back first and retain a backup if event history must
+be preserved. The app never automatically downgrades or resets deployed data.

@@ -1,4 +1,5 @@
 import { ApiError } from './api.js';
+import { requestHref } from './requests-ui.js';
 import { createSingleFlight } from './core.js';
 import { createEl, replaceChildren } from './dom.js';
 import { authErrorCopy, formatRs, refundReasonLabel } from './view-models.js';
@@ -165,6 +166,13 @@ export function createRefundUi(doc, { api, getOrders, onCommitted, onSessionExpi
       dialog.appendChild(panel);
     }
     if (result) {
+      for (const [kind, id] of [['refund', result.data?.refund_id], ['ticket', result.data?.ticket_id]]) {
+        if (!Number.isInteger(id) || id < 1) continue;
+        const link = node('a', `Track ${kind} #${id}`, { href: requestHref(kind, id) });
+        link.addEventListener('click', close);
+        focusable.push(link);
+        dialog.appendChild(link);
+      }
       const outcome = node('section', null, { 'aria-label': 'Committed refund outcome' }, 'refund-preview');
       outcome.appendChild(node('h3', result.ok ?
         (result.data.refund_status === 'pending' ? 'Pending review' : 'Refund approved') : 'Sent to our team'));

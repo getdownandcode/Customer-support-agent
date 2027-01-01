@@ -108,7 +108,7 @@ demo orders and ownership, policy content/model, and stored vectors. It makes no
 model calls or data changes and needs no chat/embedding API keys. It requires
 `VERCEL=1`, an explicit TLS database URL and valid OIDC configuration, including
 client credentials. This checks configuration presence, not live provider/model
-availability. Current code requires migration `0004_refund_proposals`.
+availability. Current code requires migration `0005_request_events`.
 
 Builds and hosted cold starts never run migrations, create tables, seed data or call
 embedding APIs. After changing policies, the embedding model or the schema, rerun
@@ -179,6 +179,11 @@ belong to the deploying agent; local tests cannot establish platform behavior.
   one pending refund, and retry returns the same result. Review it as staff in
   `/admin`. Test stale/expired proposals and a handoff with disposable data.
   Do not mutate Production just to smoke-test it.
+- Open **Your requests**, filter/load more and reload a request detail link.
+  Anonymous tracking reads must return 401 and other-customer request IDs 404.
+  Verify an existing request shows limited history and no invented review time.
+  Use disposable data for creation/review/closure smoke tests; never add test
+  requests to Production customer accounts.
 - Stop/reload a request and verify history reconciliation. If a stream is interrupted
   near commit, inspect history/orders before retrying a mutation.
 

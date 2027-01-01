@@ -632,6 +632,39 @@ async function requestJson(
   }
 }
 
+export function parseRequestSummary(value) {
+  const row = requireObject(value);
+  const kind = requireOneOf(row.kind, new Set(['refund', 'ticket']));
+  return {
+    kind,
+    id: requireInteger(row.id, { min: 1 }),
+    order_id: row.order_id === null ? null : requireInteger(row.order_id, { min: 1 }),
+    amount: row.amount === null ? null : requireInteger(row.amount),
+    reason: requireString(row.reason),
+    status: requireOneOf(row.status, kind === 'refund' ? REFUND_STATUSES : TICKET_STATUSES),
+    created_at: requireString(row.created_at),
+  };
+}
+
+export function parseRequestPage(value) {
+  const page = requireObject(value);
+  return { items: requireArray(page.items).map(parseRequestSummary),
+    next_cursor: requireNullableString(page.next_cursor) };
+}
+
+export function parseRequestDetail(value) {
+  const row = requireObject(value);
+  return { ...parseRequestSummary(row), legacy_history: requireBoolean(row.legacy_history),
+    events: requireArray(row.events).map((value) => {
+      const event = requireObject(value);
+      return { id: requireInteger(event.id, { min: 1 }),
+        kind: requireOneOf(event.kind, new Set(['created', 'reviewed', 'closed'])),
+        status: requireOneOf(event.status, row.kind === 'refund' ? REFUND_STATUSES : TICKET_STATUSES),
+        customer_message: requireString(event.customer_message),
+        created_at: requireString(event.created_at) };
+    }) };
+}
+
 export function createApi(fetchImpl, baseUrl = '') {
   const url = (path) => `${baseUrl}${path}`;
   let csrfToken = null;
@@ -667,6 +700,20 @@ export function createApi(fetchImpl, baseUrl = '') {
 
     async listOrders() {
       return parseOrderList(await json('/api/orders'));
+    },
+
+    async listRequests({ cursor = null, kind = null, status = null } = {}) {
+      const query = new URLSearchParams();
+      if (cursor) query.set('cursor', cursor);
+      if (kind) query.set('kind', kind);
+      if (status) query.set('status', status);
+      const suffix = query.size ? `?${query}` : '';
+      return parseRequestPage(await json(`/api/requests${suffix}`, { cache: 'no-store' }));
+    },
+
+    async getRequest(kind, id) {
+      if (!['refund', 'ticket'].includes(kind) || !Number.isSafeInteger(id) || id < 1) throw malformed();
+      return parseRequestDetail(await json(`/api/requests/${kind}/${id}`, { cache: 'no-store' }));
     },
 
     async previewRefund({ order_id, reason, item_ids }) {

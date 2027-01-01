@@ -216,3 +216,50 @@ to the orchestrator instead of editing files outside their ownership.
   preview/confirmation are HTTP-only and never exposed as model tools.
 - Rollback: roll code back before downgrading to `0003_auth_sessions`; downgrade
   drops only proposal history, preserving refunds, tickets, identity and orders.
+
+
+## Request tracking (QB-003)
+
+These are additive interfaces; existing chat, guided-refund and admin contracts
+are unchanged. All tracking reads require the current customer session, use
+`Cache-Control: no-store` and make no LLM/embedding calls.
+
+- `GET /api/requests?limit=20&cursor=...&kind=refund|ticket&status=...` returns
+  `{items: RequestSummary[], next_cursor: string | null}`. Limit is 1–50; both
+  filters are optional. Status values remain `pending`, `approved`, `rejected`,
+  `open`, `closed`. Incompatible type/status filters return an empty list.
+- `RequestSummary` is `{kind, id, order_id: int | null, amount: int | null,
+  reason: string, status, created_at}`. Ticket reason is its customer-visible
+  summary. Refund ownership comes from its order; ticket ownership comes from
+  its customer. Client customer IDs and identity headers grant no access.
+- Ordering is creation time descending, kind descending, then ID descending.
+  The opaque cursor binds to filters and the last row's exact UTC timestamp,
+  kind and ID. At a fixed data snapshot every matching row appears once, even
+  with equal timestamps and overlapping refund/ticket IDs. This is live keyset
+  pagination, not a durable frozen snapshot: refresh to include newer requests
+  or status changes. A malformed/filter-mismatched cursor returns 422.
+- `GET /api/requests/{kind}/{id}` returns the summary plus `legacy_history` and
+  `events: [{id, kind, status, customer_message, created_at}]`, ordered by event
+  ID (transaction order within that request). Current status and events are
+  read in one SQL statement. Missing and other-customer requests share 404.
+- Migration `0005_request_events` adds constrained refund-or-ticket event targets.
+  Cancellation, chat/guided refunds, handoffs and ticket creation write a creation
+  event in the mutation transaction. Refund review writes a reviewed event under
+  the refund lock. `close_ticket(ticket_id, *, session=None)` is an internal
+  service with a ticket lock and one closure event, never a customer route or
+  model tool. Staff HTTP close/reopen controls belong to QB-004.
+- Injected sessions never commit. Rollback removes both the status/record change
+  and its events; duplicate confirmation/review/closure cannot add another event.
+  Public event explanations are separate from nullable private staff notes;
+  API DTOs whitelist public fields and never serialize ORM objects directly.
+- Existing rows receive no backfilled events. Missing creation events mean
+  limited legacy history, even if a later review is recorded. Keep the actual
+  request creation timestamp and show no invented old event times.
+- UI links use `#requests/{kind}/{id}`, including restored chat actions and guided
+  results. The existing auth lifecycle clears requests and ignores in-flight old
+  responses after logout/session expiry. Detail loads and pagination use safe
+  text DOM, native links/filters and local-time `<time datetime="UTC">` elements.
+- Apply migration 0005 before deploying QB-003. Old code remains compatible with
+  the added table but cannot record new events. Roll code back before any downgrade
+  to 0004; it drops tracking events only, preserving all requests and their current
+  statuses. After an old-code interval, gaps in event history cannot be recovered.

@@ -58,3 +58,15 @@ states, no-write dismissal, selection invalidation, duplicate clicks, lost-respo
 retry, auth/stale/expiry recovery, keyboard focus, literal XSS, and refresh failure.
 These are DOM mocks; live browser/mobile screenshots and hosted identity smoke tests
 still require the configured deployment.
+
+
+## Your requests (QB-003)
+
+The support page includes a customer-owned request list with type/status filters,
+keyset Load more, refresh/retry, and inline details at `#requests/refund/<id>` or
+`#requests/ticket/<id>`. Links also appear on persisted chat actions and committed
+guided-refund results. The read-only APIs never call a model. Timelines show local
+times backed by UTC `<time>` attributes; closed tickets read Resolved and legacy
+rows explain their limited history. Refunds are simulated records, not bank payments.
+Account changes clear all request content and invalidate old asynchronous responses.
+Run `node --test web/tests/*.test.mjs` for mocked controller and tracking coverage.
