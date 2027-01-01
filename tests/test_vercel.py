@@ -368,7 +368,7 @@ def test_readiness_rejects_and_preparation_repairs_zero_policy_vectors(engine):
     assert embedder.calls == 2
 
 
-def test_read_only_check_needs_no_provider_keys_or_oidc_settings(
+def test_read_only_check_needs_oidc_settings_but_no_provider_keys(
     hosted, monkeypatch, engine, capsys
 ):
     prepare_vercel.prepare_database(engine, embedder=FakeEmbedder())
@@ -382,6 +382,11 @@ def test_read_only_check_needs_no_provider_keys_or_oidc_settings(
         "prepare_database",
         lambda *_a, **_kw: pytest.fail("Read-only check wrote data"),
     )
+    assert prepare_vercel.main(["--check"]) == 1
+    assert "Hosted settings are incomplete" in capsys.readouterr().err
+    monkeypatch.setenv("OIDC_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setenv("OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    get_settings.cache_clear()
     assert prepare_vercel.main(["--check"]) == 0
     assert "16 current policy sections" in capsys.readouterr().out
 
@@ -405,3 +410,32 @@ def test_prepare_validation_requires_oidc_and_rejects_local_demo_mode(hosted, mo
     get_settings.cache_clear()
     with pytest.raises(ValueError, match="https"):
         prepare_vercel.validate_settings(get_settings(), check_only=False)
+
+
+@pytest.mark.parametrize("damage", ["old_revision", "missing_auth_table"])
+def test_readiness_rejects_incomplete_schema_without_writing(engine, damage):
+    from alembic import command
+    from alembic.config import Config
+
+    from app.db import MIGRATIONS_DIR
+
+    prepare_vercel.prepare_database(engine, embedder=FakeEmbedder())
+    with engine.begin() as connection:
+        if damage == "old_revision":
+            cfg = Config()
+            cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+            cfg.attributes["connection"] = connection
+            command.downgrade(cfg, "0003_auth_sessions")
+        else:
+            # Deliberately keep the head stamp but remove an empty required auth table.
+            schema = (connection.get_execution_options().get("schema_translate_map") or {}).get(
+                None
+            )
+            table = f'"{schema}".auth_login_states' if schema else "auth_login_states"
+            connection.execute(text(f"DROP TABLE {table}"))
+    with Session(engine) as session:
+        with pytest.raises(prepare_vercel.PreparationError, match="schema is missing or outdated"):
+            prepare_vercel.check_database(session)
+        assert session.scalar(select(func.count()).select_from(Order)) == 6
+        assert session.scalar(select(func.count()).select_from(DocChunk)) == 16
+        assert not session.new and not session.dirty and not session.deleted

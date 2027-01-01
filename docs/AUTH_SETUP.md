@@ -14,7 +14,7 @@ repository.
 | Variable | Purpose |
 |---|---|
 | `PUBLIC_BASE_URL` | Fixed app origin (HTTPS required on Vercel, no path), e.g. `https://your-app.vercel.app`. Callback URI is `<PUBLIC_BASE_URL>/auth/callback`. |
-| `OIDC_ISSUER` | Provider issuer URL (HTTPS required on Vercel). Discovery document is loaded from `<OIDC_ISSUER>/.well-known/openid-configuration`. |
+| `OIDC_ISSUER` | Exact provider issuer URL (HTTPS required on Vercel); preserve any trailing slash. Authlib builds the discovery URL, while token verification and identity mapping use the exact issuer. |
 | `OIDC_CLIENT_ID` | Registered OAuth/OIDC client ID. |
 | `OIDC_CLIENT_SECRET` | Registered OAuth/OIDC client secret (never exposed to clients or logged). |
 | `OIDC_SCOPES` | Space-separated scopes; defaults to `openid profile email` and must include `openid`. |
@@ -49,7 +49,8 @@ PKCE `S256`, and signed ID tokens works without code changes.
   discarded immediately after extracting verified `iss`, `sub`, and optional display
   name.
 - Every unsafe authenticated request (`POST /api/chat`, `POST /api/chat/stream`,
-  `POST /api/auth/logout`, `POST /api/admin/refunds/{id}`) requires the session's
+  `POST /api/auth/logout`, `POST /api/admin/refunds/{id}`,
+  `POST /api/refunds/preview`, `POST /api/refunds/confirm`) requires the session's
   `X-CSRF-Token` header (returned by `GET /api/auth/me`). Missing/invalid tokens
   return `403` before any route mutation or SSE stream begins.
 - Current `identities.role` is queried live from PostgreSQL on every request, so
@@ -62,7 +63,8 @@ PKCE `S256`, and signed ID tokens works without code changes.
   `/app.js`, `/styles.css`, `/fonts/*`).
 - Authenticated customer or staff (scoped to the caller's `customer_id`):
   `GET /api/orders`, `POST /api/chat`, `POST /api/chat/stream`,
-  `GET /api/chat/{conversation_id}`, `POST /api/auth/logout`.
+  `GET /api/chat/{conversation_id}`, `POST /api/auth/logout`,
+  `POST /api/refunds/preview`, `POST /api/refunds/confirm`.
 - Staff only (`identities.role == 'staff'`):
   `/api/admin/*`, `/admin`, `/admin.html`, `/admin.js`, and normalized/encoded
   aliases. `WebFiles` also refuses serving admin assets directly.

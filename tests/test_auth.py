@@ -129,9 +129,9 @@ class FakeOIDCProvider:
                     200,
                     json={
                         "issuer": self.metadata_issuer,
-                        "authorization_endpoint": f"{self.issuer}/authorize",
-                        "token_endpoint": f"{self.issuer}/token",
-                        "jwks_uri": f"{self.issuer}/jwks",
+                        "authorization_endpoint": f"{self.issuer.rstrip('/')}/authorize",
+                        "token_endpoint": f"{self.issuer.rstrip('/')}/token",
+                        "jwks_uri": f"{self.issuer.rstrip('/')}/jwks",
                         "id_token_signing_alg_values_supported": ["RS256"],
                     },
                 )
@@ -701,3 +701,48 @@ def test_migration_0003_upgrades_from_0002_preserving_data(engine):
         assert db.get(Customer, 1).name == "Keep"
         assert db.scalar(select(func.count()).select_from(AuthSession)) == 0
         assert db.scalar(select(func.count()).select_from(AuthLoginState)) == 0
+
+
+def test_trailing_slash_issuer_signs_in_and_maps_exact_claim(hosted_client, monkeypatch, engine):
+    issuer = ISSUER + "/"
+    monkeypatch.setenv("OIDC_ISSUER", issuer)
+    get_settings.cache_clear()
+    provider = FakeOIDCProvider(issuer=issuer)
+    monkeypatch.setattr(
+        auth_api,
+        "get_oidc_client",
+        lambda settings: build_oidc_client(settings, transport=provider.transport()),
+    )
+    callback, _ = _login_as(hosted_client, provider, sub="slash-issuer")
+    assert callback.status_code == 303
+    assert hosted_client.get("/api/auth/me").json()["authenticated"] is True
+    with Session(engine) as db:
+        identity = db.scalar(select(Identity).where(Identity.subject == "slash-issuer"))
+        assert identity.issuer == issuer
+
+
+def test_auth_transactions_run_outside_async_event_loop(hosted_client, provider, monkeypatch):
+    import asyncio
+
+    from app import access
+
+    called = []
+
+    def outside_loop(name, original):
+        def wrapper(*args, **kwargs):
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            called.append(name)
+            return original(*args, **kwargs)
+
+        return wrapper
+
+    for name in ("store_login_state", "consume_login_state", "resolve_identity"):
+        monkeypatch.setattr(auth_api, name, outside_loop(name, getattr(auth_api, name)))
+    monkeypatch.setattr(
+        access, "resolve_request_auth", outside_loop("guard", access.resolve_request_auth)
+    )
+    callback, _ = _login_as(hosted_client, provider, sub="worker-transactions")
+    assert callback.status_code == 303
+    assert hosted_client.get("/api/orders").status_code == 200
+    assert set(called) == {"store_login_state", "consume_login_state", "resolve_identity", "guard"}

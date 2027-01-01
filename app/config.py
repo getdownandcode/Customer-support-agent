@@ -80,7 +80,7 @@ class Settings(BaseSettings):
         return f"{parsed.scheme}://{parsed.netloc}"
 
     def normalized_oidc_issuer(self) -> str:
-        raw = self.oidc_issuer.strip().rstrip("/")
+        raw = self.oidc_issuer.strip()
         if not raw:
             raise ValueError("Set OIDC_ISSUER.")
         parsed = urlsplit(raw)

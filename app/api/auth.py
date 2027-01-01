@@ -11,6 +11,7 @@ from authlib.integrations.base_client.errors import OAuthError
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from joserfc.errors import JoseError
+from starlette.concurrency import run_in_threadpool
 
 from app.access import open_request_session
 from app.api.dependencies import AuthDep, SessionDep, require_csrf
@@ -99,6 +100,35 @@ def auth_me(request: Request) -> JSONResponse:
     return JSONResponse(auth.to_me_payload(auth_configured=configured), headers=NO_STORE_HEADERS)
 
 
+def _store_state(scope, settings, state, nonce, code_verifier):
+    with _session_ctx(scope) as db:
+        return store_login_state(
+            state,
+            nonce,
+            code_verifier,
+            session=db,
+            ttl_seconds=settings.auth_login_state_ttl_seconds,
+        )
+
+
+def _consume_state(scope, state, binding_token):
+    with _session_ctx(scope) as db:
+        return consume_login_state(state, binding_token, session=db)
+
+
+def _finish_login(scope, settings, issuer, subject, display_name, old_cookie):
+    with _session_ctx(scope) as db:
+        identity = resolve_identity(issuer, subject, display_name=display_name, session=db)
+        if old_cookie:
+            revoke_session_by_token(old_cookie, session=db)
+        raw_token, _ = create_auth_session(
+            identity.id,
+            session=db,
+            ttl_seconds=settings.auth_session_ttl_seconds,
+        )
+        return raw_token
+
+
 @router.get("/auth/login", include_in_schema=False)
 async def auth_login(request: Request) -> Response:
     settings = get_settings()
@@ -121,14 +151,14 @@ async def auth_login(request: Request) -> Response:
     if not all(isinstance(v, str) and v for v in (state, nonce, code_verifier, auth_url)):
         return _auth_error(502, "Identity provider returned an invalid authorization setup.")
 
-    with _session_ctx(request.scope) as db:
-        binding_token = store_login_state(
-            state,
-            nonce,
-            code_verifier,
-            session=db,
-            ttl_seconds=settings.auth_login_state_ttl_seconds,
-        )
+    binding_token = await run_in_threadpool(
+        _store_state,
+        request.scope,
+        settings,
+        state,
+        nonce,
+        code_verifier,
+    )
 
     response = RedirectResponse(auth_url, status_code=302, headers=NO_STORE_HEADERS)
     response.set_cookie(
@@ -163,8 +193,7 @@ async def auth_callback(request: Request) -> Response:
         )
 
     # Consume state atomically and release the DB connection before outbound HTTP calls.
-    with _session_ctx(request.scope) as db:
-        consumed = consume_login_state(state, binding_token, session=db)
+    consumed = await run_in_threadpool(_consume_state, request.scope, state, binding_token)
     if consumed is None:
         return _auth_error(
             400,
@@ -194,17 +223,15 @@ async def auth_callback(request: Request) -> Response:
         )
 
     try:
-        with _session_ctx(request.scope) as db:
-            identity = resolve_identity(issuer, subject, display_name=display_name, session=db)
-            # Rotate session unconditionally on login to prevent session fixation.
-            old_cookie = request.cookies.get(settings.session_cookie_name())
-            if old_cookie:
-                revoke_session_by_token(old_cookie, session=db)
-            raw_session_token, _ = create_auth_session(
-                identity.id,
-                session=db,
-                ttl_seconds=settings.auth_session_ttl_seconds,
-            )
+        raw_session_token = await run_in_threadpool(
+            _finish_login,
+            request.scope,
+            settings,
+            issuer,
+            subject,
+            display_name,
+            request.cookies.get(settings.session_cookie_name()),
+        )
     except IdentityError:
         return _auth_error(
             400,

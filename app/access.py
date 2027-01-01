@@ -10,6 +10,7 @@ from urllib.parse import unquote
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
@@ -140,6 +141,12 @@ def open_request_session(scope: Scope) -> Iterator[Session]:
 _short_lived_session = contextmanager(open_request_session)
 
 
+def _resolve_guard_auth(scope, cookies, settings):
+    # Create, use and close the synchronous Session inside one worker thread.
+    with _short_lived_session(scope) as session:
+        return resolve_request_auth(cookies, settings=settings, session=session)
+
+
 class AuthGuard:
     """Enforce session authentication, staff roles and CSRF before routes or static files."""
 
@@ -191,8 +198,7 @@ class AuthGuard:
             await _error_response(scope, 401, "Authentication required.")(scope, receive, send)
             return
         try:
-            with _short_lived_session(scope) as session:
-                auth = resolve_request_auth(request.cookies, settings=settings, session=session)
+            auth = await run_in_threadpool(_resolve_guard_auth, scope, request.cookies, settings)
         except AuthConfigurationError as error:
             await _error_response(scope, 503, str(error))(scope, receive, send)
             return

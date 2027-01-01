@@ -4,11 +4,14 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from sqlalchemy import Engine, select, text
+from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.db import get_engine, init_db
+from app.db import MIGRATIONS_DIR, get_engine, init_db
 from app.models import Customer, DocChunk, Order
 from app.rag.ingest import (
     Embedder,
@@ -30,11 +33,11 @@ def validate_settings(settings: Settings, *, check_only: bool = False) -> None:
     if settings.local_demo_misconfigured:
         raise ValueError("LOCAL_DEMO_MODE cannot be enabled on Vercel.")
     settings.hosted_database_url()
-    if check_only:
-        return
     oidc_error = settings.oidc_config_error()
     if oidc_error is not None:
         raise ValueError(oidc_error)
+    if check_only:
+        return
     for name in ("llm_api_key", "embedding_api_key"):
         if not getattr(settings, name).get_secret_value().strip():
             raise ValueError(f"Set {name.upper()}.")
@@ -56,9 +59,32 @@ def check_demo_rows(session: Session) -> None:
         )
 
 
+def check_schema(session: Session) -> None:
+    """Verify the running code's migration head in the same schema as its data."""
+    connection = session.connection()
+    schema = (connection.get_execution_options().get("schema_translate_map") or {}).get(None)
+    if schema is None and connection.dialect.name == "postgresql":
+        schema = connection.scalar(text("SELECT current_schema()"))
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    expected = set(ScriptDirectory.from_config(config).get_heads())
+    actual = set(
+        MigrationContext.configure(
+            connection,
+            opts={"version_table_schema": schema},
+        ).get_current_heads()
+    )
+    required = {"identities", "auth_sessions", "auth_login_states", "refund_proposals"}
+    if actual != expected or not required <= set(
+        inspect(connection).get_table_names(schema=schema)
+    ):
+        raise PreparationError("Database schema is missing or outdated; run preparation again.")
+
+
 def check_database(session: Session) -> int:
-    """Read-only check of demo rows and current, usable policy embeddings."""
+    """Read-only check of schema, demo rows and current, usable policy embeddings."""
     settings = get_settings()
+    check_schema(session)
     check_demo_rows(session)
     expected = {
         (section.source, section.section, section.content, settings.embedding_model)
@@ -101,11 +127,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError:
         # Pydantic errors can contain input values. Never echo configuration/secrets.
         needed = "VERCEL=1 and an explicit PostgreSQL DATABASE_URL with sslmode=require or stricter"
+        needed += (
+            ", HTTPS PUBLIC_BASE_URL, HTTPS OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET "
+            "(with LOCAL_DEMO_MODE unset)"
+        )
         if not args.check:
-            needed += (
-                ", LLM_API_KEY, EMBEDDING_API_KEY, HTTPS PUBLIC_BASE_URL, HTTPS OIDC_ISSUER, "
-                "OIDC_CLIENT_ID and OIDC_CLIENT_SECRET (with LOCAL_DEMO_MODE unset)"
-            )
+            needed += ", LLM_API_KEY and EMBEDDING_API_KEY"
         print(
             f"Hosted settings are incomplete. Set {needed}. See docs/AUTH_SETUP.md.",
             file=sys.stderr,
@@ -129,7 +156,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    print(f"Hosted database ready: demo customer/orders and {count} current policy sections.")
+    print(
+        f"Hosted database ready: current schema, demo customer/orders "
+        f"and {count} current policy sections."
+    )
     return 0
 
 
