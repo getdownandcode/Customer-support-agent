@@ -13,3 +13,6 @@ htmlcov/
 .DS_Store
 evals/results*.json
 evals/results*.jsonl
+
+# Test-only browser dependencies
+web/node_modules/
