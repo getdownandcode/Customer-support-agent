@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 
 from app.access import AuthGuard, is_admin_path
 from app.agent.llm import LLMError
-from app.api import admin, auth, chat, orders, refunds, requests, support
+from app.api import admin, auth, chat, notifications, orders, refunds, requests, support
 from app.api.dependencies import require_staff
 from app.api.errors import public_error
 from app.config import PROJECT_ROOT, get_settings
@@ -67,7 +67,9 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, _error: RequestValidationError):
-        return JSONResponse({"detail": "Invalid request. Check the supplied fields."}, 422)
+        return JSONResponse(
+            {"detail": "Invalid request. Check the supplied fields."}, 422, headers=NO_STORE_HEADERS
+        )
 
     @app.exception_handler(HTTPException)
     async def http_error(_request: Request, error: HTTPException):
@@ -78,7 +80,9 @@ def create_app() -> FastAPI:
     async def service_error(_request: Request, error: Exception):
         logger.warning("Support unavailable (%s).", type(error).__name__)
         status, detail, retry_after = public_error(error)
-        headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+        headers = dict(NO_STORE_HEADERS)
+        if retry_after is not None:
+            headers["Retry-After"] = str(retry_after)
         return JSONResponse({"detail": detail}, status, headers=headers)
 
     app.add_api_route("/health", health, methods=["GET"])
@@ -87,6 +91,7 @@ def create_app() -> FastAPI:
     app.include_router(orders.router)
     app.include_router(refunds.router)
     app.include_router(requests.router)
+    app.include_router(notifications.router)
     app.include_router(admin.router)
     app.include_router(support.router)
 

@@ -62,3 +62,7 @@ unavailable. Only staff can assign, note, resolve or reopen; customers can read 
 reply only to their own threads and never receive private notes. Summary outages
 leave the inbox usable, and staff messages or generated summaries never authorize
 refunds or count as customer confirmation.
+
+## In-app notifications (QB-005)
+
+Customers see an unread badge for refund decisions, public support replies and resolved tickets. A notification opens the corresponding request, and marking it read persists across reloads. Hidden tabs stop polling. The panel is in-app only: no email, system push or private staff notes.

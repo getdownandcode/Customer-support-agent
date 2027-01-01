@@ -241,3 +241,30 @@ class CustomerReplyRequest(BaseModel):
 class RequestPage(BaseModel):
     items: list[RequestSummary]
     next_cursor: str | None
+
+
+NotificationKind = Literal["refund_reviewed", "ticket_reply", "ticket_resolved"]
+
+
+class NotificationItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: NotificationKind
+    request_kind: RequestKind
+    request_id: int
+    message: str
+    created_at: datetime
+    read_at: datetime | None
+
+
+class NotificationPage(BaseModel):
+    items: list[NotificationItem]
+    next_cursor: str | None
+    unread_count: int
+
+
+class NotificationRead(BaseModel):
+    id: int
+    read_at: datetime
+    unread_count: int

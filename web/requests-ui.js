@@ -25,6 +25,8 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   const back = doc.getElementById('requests-back');
   const pendingReplies = new Map();
   let active = false;
+  let customerId = null;
+  let replyDraft = null;
   let authEpoch = 0;
   let listEpoch = 0;
   let detailEpoch = 0;
@@ -207,6 +209,9 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
           maxlength: '4000',
           placeholder: 'Write a reply to support…',
         });
+        if (replyDraft?.customerId === customerId && replyDraft.ticketId === id) {
+          input.value = replyDraft.text;
+        }
         const send = node('button', 'Send reply', { type: 'submit' }, 'button button--primary button--compact');
         const replyError = node('p', null, { role: 'alert' }, 'feedback feedback--error');
         replyError.hidden = true;
@@ -236,6 +241,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
             if (!active || sessionEpoch !== authEpoch) return;
             const currentInput = submission.controls.input;
             if (String(currentInput.value || '').trim() === text) currentInput.value = '';
+            if (replyDraft?.customerId === customerId && replyDraft.ticketId === id) replyDraft = null;
             if (epoch !== detailEpoch) return;
             pendingReplies.delete(id);
             await open(kind, id, { focus: false });
@@ -343,7 +349,9 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   }
 
   return {
-    async start(hash) {
+    async start(hash, authenticatedCustomerId = null) {
+      if (authenticatedCustomerId !== customerId) replyDraft = null;
+      customerId = authenticatedCustomerId;
       pendingReplies.clear();
       authEpoch += 1;
       active = true;
@@ -355,7 +363,12 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     },
     navigate,
     refresh: refreshRequests,
-    clear() {
+    clear({ preserveDraft = false } = {}) {
+      const input = detail.querySelectorAll('textarea')[0];
+      if (!preserveDraft) replyDraft = null;
+      else if (customerId !== null && selected?.kind === 'ticket' && input) {
+        replyDraft = input.value ? { customerId, ticketId: selected.id, text: input.value } : null;
+      }
       pendingReplies.clear();
       authEpoch += 1;
       active = false;

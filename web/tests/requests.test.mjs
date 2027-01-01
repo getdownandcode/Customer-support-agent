@@ -472,3 +472,27 @@ test('customer reply is single-flight across refresh and locks input until settl
   assert.equal(input().disabled, false);
   assert.equal(input().value, '');
 });
+
+test('session recovery restores a reply only for its customer and ticket', async () => {
+  const page = setup({ getRequest: async (_kind, id) => ({ ...ticket, id, legacy_history: false, events: [], replies: [] }) });
+  const draft = () => page.el('request-detail').querySelectorAll('textarea')[0];
+  await page.ui.start('#requests/ticket/5', 1);
+  draft().value = 'Unsent private reply';
+  page.ui.clear({ preserveDraft: true });
+  assert.equal(draft(), undefined);
+  page.ui.clear({ preserveDraft: true });
+  await page.ui.start('#requests/ticket/6', 1);
+  assert.equal(draft().value || '', '');
+  await page.ui.navigate('#requests/ticket/5');
+  assert.equal(draft().value, 'Unsent private reply');
+  page.ui.clear({ preserveDraft: true });
+  await page.ui.start('#requests/ticket/5', 2);
+  assert.equal(draft().value || '', '');
+  page.ui.clear({ preserveDraft: true });
+  await page.ui.start('#requests/ticket/5', 1);
+  assert.equal(draft().value || '', '');
+  draft().value = 'Explicitly signed out';
+  page.ui.clear();
+  await page.ui.start('#requests/ticket/5', 1);
+  assert.equal(draft().value || '', '');
+});
