@@ -2,29 +2,24 @@
 
 Live URL supplied by the owner: https://quickbite-support-rosy.vercel.app/
 
-These are **planned tickets**, not implemented features. Each file can be copied
-into a GitHub issue or handed to an agent in a separate thread. No GitHub issues,
-repository settings or deployment settings were changed by this planning task.
-The current demo PRD remains the baseline; each feature PR updates the affected
-requirements/contracts to match its approved scope.
+The six approved backlog tickets below are complete. Future work requires a new,
+explicitly approved ticket. The original demo PRD remains the baseline; each
+feature PR updates the affected requirements and contracts to match its approved scope.
 
 ## Tickets and order
 
-| ID | Ticket | Priority | Depends on |
-|---|---|---|---|
-| QB-000 | [PR review and production deployment gate](QB-000-release-gate.md) | P0 | None |
-| QB-001 | [Customer login and staff roles](QB-001-identity.md) | P0 | None |
-| QB-002 | [Guided refund requests](QB-002-guided-refunds.md) | P1 | QB-001 |
-| QB-003 | [Refund and ticket tracking](QB-003-request-tracking.md) | P1 | QB-001 |
-| QB-004 | [Human support inbox](QB-004-support-inbox.md) | P1 | QB-001, QB-003 |
-| QB-005 | [In-app notifications](QB-005-notifications.md) | P2 | QB-003, QB-004 |
-| QB-006 | [Answer feedback](QB-006-answer-feedback.md) | P2 | QB-001 |
-| QB-007 | [English and Hindi support](QB-007-languages.md) | P2 | QB-001 |
+| ID | Ticket | Priority | Depends on | Status |
+|---|---|---|---|---|
+| QB-000 | [PR review and production deployment gate](QB-000-release-gate.md) | P0 | None | Complete |
+| QB-001 | [Customer login and staff roles](QB-001-identity.md) | P0 | None | Complete |
+| QB-002 | [Guided refund requests](QB-002-guided-refunds.md) | P1 | QB-001 | Complete |
+| QB-003 | [Refund and ticket tracking](QB-003-request-tracking.md) | P1 | QB-001 | Complete |
+| QB-004 | [Human support inbox](QB-004-support-inbox.md) | P1 | QB-001, QB-003 | Complete |
+| QB-005 | [In-app notifications](QB-005-notifications.md) | P2 | QB-003, QB-004 | Complete |
 
 P0 enables safe releases and individual access; P1 completes customer/support
-workflows; P2 improves usability. Complete QB-000 before the next Production
-release. After QB-001, QB-002, QB-003, QB-006 and QB-007 can be developed in separate
-branches, coordinating shared schema/API changes before implementation.
+workflows; P2 adds in-app notifications. QB-000 through QB-005 are complete.
+There are no remaining approved feature tickets.
 
 ## Rules shared by every ticket
 
