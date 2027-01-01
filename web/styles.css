@@ -374,19 +374,31 @@ h3 {
   border-radius: var(--radius-md);
   background-color: var(--color-card);
   box-shadow: var(--shadow-subtle);
-  overflow: visible;
+  overflow: hidden;
+}
+
+.chat-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .chat-log {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   gap: var(--space-4);
-  min-height: 260px;
+  min-height: 0;
   padding: var(--space-4);
 }
 
+.chat-log:empty { display: none; }
+
 .empty-state {
-  min-height: 224px;
+  flex: 1;
+  min-height: 144px;
   padding: var(--space-8) var(--space-4);
   display: flex;
   flex-direction: column;
@@ -792,6 +804,7 @@ h3 {
 
 /* Sample prompts */
 .samples {
+  flex-shrink: 0;
   padding: var(--space-2) var(--space-4);
   border-top: 1px solid var(--color-border);
   display: flex;
@@ -836,9 +849,7 @@ h3 {
 
 /* Composer */
 .composer-dock {
-  position: sticky;
-  bottom: 0;
-  z-index: 10;
+  flex-shrink: 0;
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--color-border);
   border-radius: 0 0 var(--radius-md) var(--radius-md);
@@ -1391,7 +1402,7 @@ a.button {
   .support-main,
   .support-main[data-orders-open="true"] {
     grid-template-rows: minmax(0, 1fr);
-    height: max(556px, calc(100dvh - 62px - 48px));
+    height: max(480px, calc(100dvh - 62px - 48px));
     row-gap: 0;
   }
   .support-main {
@@ -1416,24 +1427,9 @@ a.button {
   .chat-surface {
     flex: 1;
     min-height: 0;
-    overflow: hidden;
   }
-
-  .chat-content {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .empty-state { flex: 1; min-height: 144px; }
-  .chat-log:empty { display: none; }
 
   .chat-log {
-    min-height: 0;
-    flex-shrink: 0;
-    overflow: visible;
     width: 100%;
     max-width: 960px;
     margin-inline: auto;
@@ -1441,13 +1437,10 @@ a.button {
   }
 
   .samples {
-    flex-shrink: 0;
     padding: var(--space-2) max(var(--space-4), calc((100% - 928px) / 2));
   }
 
   .composer-dock {
-    position: static;
-    flex-shrink: 0;
     padding: var(--space-3) max(var(--space-4), calc((100% - 928px) / 2));
   }
 
@@ -1496,7 +1489,7 @@ a.button {
 }
 
 @media (max-width: 959px) {
-  .chat-log:empty { display: none; }
+  .chat-surface { height: max(460px, calc(100dvh - 160px)); }
   .orders-toggle { min-height: 44px; }
   .orders-close { width: 44px; height: 44px; }
   .orders-sidebar__header .button { min-height: 44px; }

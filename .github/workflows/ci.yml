@@ -50,3 +50,6 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - run: node --test web/tests/*.test.mjs
+      - run: npm ci --prefix web --ignore-scripts --no-audit --no-fund
+      - run: npx --prefix web playwright install --with-deps chromium
+      - run: npm --prefix web run test:layout

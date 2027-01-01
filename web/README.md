@@ -29,6 +29,19 @@ Or from this folder:
 npm test
 ```
 
+The separate browser layout guard is run in CI with mocked APIs and real Chromium.
+It requires no database or model credentials:
+
+```sh
+npm ci --prefix web
+npx --prefix web playwright install chromium
+npm --prefix web run test:layout
+```
+
+Set `PLAYWRIGHT_CHANNEL=chrome` to use an existing Chrome installation locally.
+It checks viewport clipping, chat scrolling, sidebar open/close, and single-request
+card/detail navigation on desktop and narrow screens.
+
 The test suite covers:
 - Auth/session bootstrap (`authenticated`, `anonymous`, `local_demo`, `auth_configured: false`, `503`/offline/expired/missing-CSRF states, sanitized error copy without implementation variables).
 - Customer vs staff presentation, hidden non-staff admin link, customer-scoped conversation IDs, logout revocation/data clearing, and exact `X-CSRF-Token` propagation on JSON, SSE, and logout POSTs (omitted in explicit local demo).
