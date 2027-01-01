@@ -23,6 +23,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   const more = doc.getElementById('requests-more');
   const retry = doc.getElementById('requests-retry');
   const back = doc.getElementById('requests-back');
+  const pendingReplies = new Map();
   let active = false;
   let authEpoch = 0;
   let listEpoch = 0;
@@ -213,29 +214,46 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
         form.appendChild(input);
         form.appendChild(send);
         form.appendChild(replyError);
-        let sending = false;
+        const inFlight = pendingReplies.get(id);
+        if (inFlight) {
+          input.value = inFlight.text;
+          input.disabled = true;
+          send.disabled = true;
+          inFlight.controls = { input, send, replyError };
+        }
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
           const text = String(input.value || '').trim();
-          if (!text || sending || typeof api.replyToTicket !== 'function') return;
-          sending = true;
+          if (!text || !active || epoch !== detailEpoch || sessionEpoch !== authEpoch ||
+              pendingReplies.has(id) || typeof api.replyToTicket !== 'function') return;
+          const submission = { text, controls: { input, send, replyError } };
+          pendingReplies.set(id, submission);
+          input.disabled = true;
           send.disabled = true;
           replyError.hidden = true;
           try {
             await api.replyToTicket(id, text);
-            if (!active || epoch !== detailEpoch || sessionEpoch !== authEpoch) return;
+            if (!active || sessionEpoch !== authEpoch) return;
+            const currentInput = submission.controls.input;
+            if (String(currentInput.value || '').trim() === text) currentInput.value = '';
+            if (epoch !== detailEpoch) return;
+            pendingReplies.delete(id);
             await open(kind, id, { focus: false });
           } catch (error) {
-            if (!active || epoch !== detailEpoch || sessionEpoch !== authEpoch) return;
+            if (!active || sessionEpoch !== authEpoch) return;
             if (error instanceof ApiError && error.status === 401) {
               if (error.sessionExpired !== false) onSessionExpired();
               return;
             }
-            replyError.textContent = 'Could not send your reply. Please try again.';
-            replyError.hidden = false;
+            if (selected?.kind !== kind || selected?.id !== id) return;
+            submission.controls.replyError.textContent = 'Could not send your reply. Please try again.';
+            submission.controls.replyError.hidden = false;
           } finally {
-            sending = false;
-            send.disabled = false;
+            if (pendingReplies.get(id) === submission) {
+              pendingReplies.delete(id);
+              submission.controls.input.disabled = false;
+              submission.controls.send.disabled = false;
+            }
           }
         });
         card.appendChild(form);
@@ -326,6 +344,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
 
   return {
     async start(hash) {
+      pendingReplies.clear();
       authEpoch += 1;
       active = true;
       filterKind.disabled = false;
@@ -337,6 +356,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     navigate,
     refresh: refreshRequests,
     clear() {
+      pendingReplies.clear();
       authEpoch += 1;
       active = false;
       listEpoch += 1;

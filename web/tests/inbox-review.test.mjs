@@ -93,6 +93,7 @@ for (const privateNote of [false, true]) {
     await new Promise(resolve => setTimeout(resolve, 0));
     const rebuilt = root.querySelectorAll('form').at(position);
     assert.equal(rebuilt.querySelectorAll('button')[0].disabled, true);
+    assert.equal(rebuilt.querySelectorAll('textarea')[0].disabled, true);
     await rebuilt.dispatchEvent({ type: 'submit' });
     assert.equal(posts, 1);
     delayed.reject(new Error('Could not save this message'));

@@ -110,21 +110,27 @@ export function createInboxUi(
     input.value = drafts.get(fieldId) || '';
     input.addEventListener('input', () => drafts.set(fieldId, input.value));
     button.disabled = pendingForms.has(fieldId);
+    input.disabled = button.disabled;
     if (button.disabled) status.textContent = 'Sending…';
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const body = String(input.value || '').trim();
       if (!body || pendingForms.has(fieldId)) return;
       const formEpoch = epoch;
+      const submittedText = input.value;
+      drafts.set(fieldId, submittedText);
       const submission = {};
       pendingForms.set(fieldId, submission);
       button.disabled = true;
+      input.disabled = true;
       status.textContent = 'Sending…';
       try {
         await onSubmit(body);
+        if (pendingForms.get(fieldId) === submission && drafts.get(fieldId) === submittedText) {
+          drafts.delete(fieldId);
+          input.value = '';
+        }
         if (!active || formEpoch !== epoch) return;
-        drafts.delete(fieldId);
-        input.value = '';
         status.textContent = '';
       } catch (error) {
         if (!active || formEpoch !== epoch) return;
@@ -327,7 +333,6 @@ export function createInboxUi(
         const result = await api.replyTicket(detail.id, body);
         if (result && result.ok === false) throw new Error(result.message || 'Could not save reply.');
         if (!active || requestEpoch !== epoch) return;
-        drafts.delete(`ticket-reply-${detail.id}`);
         onSuccess(result?.message || 'Public reply added.');
         await open(detail.id, { focus: false });
         onReload();
@@ -345,7 +350,6 @@ export function createInboxUi(
         const result = await api.noteTicket(detail.id, body);
         if (result && result.ok === false) throw new Error(result.message || 'Could not save note.');
         if (!active || requestEpoch !== epoch) return;
-        drafts.delete(`ticket-note-${detail.id}`);
         onSuccess(result?.message || 'Private note added.');
         await open(detail.id, { focus: false });
         onReload();

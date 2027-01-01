@@ -448,3 +448,27 @@ test('late customer reply cannot erase a draft after reopening the same request'
   assert.equal(reads, before);
   assert.equal(page.el('request-detail').querySelectorAll('textarea')[0].value, 'new draft');
 });
+
+test('customer reply is single-flight across refresh and locks input until settled', async () => {
+  const pending = createDeferred();
+  let posts = 0;
+  const page = setup({
+    async getRequest() { return { ...ticket, legacy_history: false, events: [], replies: [] }; },
+    async replyToTicket() { posts += 1; return pending.promise; },
+  });
+  await page.ui.start('#requests/ticket/5');
+  const form = () => page.el('request-detail').querySelectorAll('form')[0];
+  const input = () => form().querySelectorAll('textarea')[0];
+  input().value = 'one reply';
+  const posting = form().dispatchEvent({ type: 'submit' });
+  assert.equal(input().disabled, true);
+  await page.ui.refresh();
+  assert.equal(input().disabled, true);
+  assert.equal(form().querySelectorAll('button')[0].disabled, true);
+  await form().dispatchEvent({ type: 'submit' });
+  assert.equal(posts, 1);
+  pending.resolve({ ok: true });
+  await posting;
+  assert.equal(input().disabled, false);
+  assert.equal(input().value, '');
+});
