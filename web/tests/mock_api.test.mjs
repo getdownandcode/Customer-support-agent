@@ -675,7 +675,7 @@ test('pages include exact sample questions, local assets and accessible live reg
     "My coupon didn't work",
   ];
   for (const sample of samples) {
-    assert.ok(indexHtml.includes(`>${sample}</button>`), `missing sample: ${sample}`);
+    assert.ok(indexHtml.includes(`>${sample}</button>`) || indexHtml.includes(`data-sample-question="${sample}"`), `missing sample: ${sample}`);
   }
   assert.equal((indexHtml.match(/data-sample-question/g) || []).length, 6);
   assert.match(indexHtml, /<script type="module" src="app\.js"><\/script>/);

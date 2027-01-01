@@ -18,11 +18,14 @@ QuickBite's; no proprietary font or reference-site assets are used.
 | Spacing | 4, 8, 12, 16, 32, 40px |
 | Radius | 6, 10, 16, 24, 32px; composer 24px |
 
-Headings use a 36px display and 20px section title. Chat prose is 16px with a 1.55
+Headings use a 30px display and 20px section title. Chat prose is 16px with a 1.55
 line-height and a 68ch measure. Order IDs are 15px/600, totals 22px/600; dates and
 fees are secondary. White cards separate orders from their softly tinted panel.
-Desktop conversation and orders scroll independently so the composer stays visible.
-Mobile stacks the panels without horizontal scrolling.
+Chat owns the full workspace by default. A named Orders control reveals a
+340px desktop sidebar, with a reversible 360ms opening / 230ms closing layout
+transition. Desktop conversation and orders scroll independently. On mobile the
+orders panel expands above chat; it is inert and hidden when closed. Escape or
+Close returns focus to Orders; reduced-motion preferences disable movement.
 
 The composer spans the chat panel with a compact 52px minimum height, and a
 40px desktop or 44px mobile send target. Suggestions are compact pills; the

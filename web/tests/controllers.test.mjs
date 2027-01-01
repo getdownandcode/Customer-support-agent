@@ -160,6 +160,51 @@ function resultBody(ok, message, data = {}) {
   return { ok, message, data };
 }
 
+test('orders drawer starts closed, opens and closes with accessible state and focus restoration', async () => {
+  const { document } = await loadController({
+    script: 'app.js', htmlFile: 'index.html', caseId: 'orders-drawer',
+    responder: (call) => jsonResponse(call.url === '/api/orders' ? [] : []),
+  });
+  const toggle = document.getElementById('orders-toggle');
+  const drawer = document.getElementById('orders-drawer');
+  const close = document.getElementById('orders-close');
+  const main = document.getElementById('support-main');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(drawer.getAttribute('aria-hidden'), 'true');
+  assert.notEqual(drawer.getAttribute('inert'), null);
+  await toggle.click();
+  assert.equal(main.getAttribute('data-orders-open'), 'true');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(drawer.getAttribute('aria-hidden'), 'false');
+  assert.equal(drawer.getAttribute('inert'), null);
+  assert.equal(close.focusCount, 1);
+  await drawer.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(main.getAttribute('data-orders-open'), 'false');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.notEqual(drawer.getAttribute('inert'), null);
+  assert.equal(toggle.focusCount, 1);
+  await toggle.click();
+  await close.click();
+  assert.equal(drawer.getAttribute('aria-hidden'), 'true');
+  assert.equal(toggle.focusCount, 2);
+});
+
+test('compact suggestion label submits its original full question', async () => {
+  const { document, calls } = await loadController({
+    script: 'app.js', htmlFile: 'index.html', caseId: 'compact-suggestion',
+    responder: (call) => call.url === '/api/chat/stream'
+      ? sseResponse([sseFrame('result', { reply: 'Delivery fees depend on the order value.', sources: [], actions: [] })])
+      : jsonResponse([]),
+  });
+  await waitFor(() => !document.getElementById('chat-input').disabled);
+  const button = document.sampleButtons.find((item) => item.textContent === 'Delivery fee');
+  assert.ok(button);
+  await button.click();
+  await waitFor(() => calls.some((call) => call.url === '/api/chat/stream'));
+  assert.equal(parseBody(calls.find((call) => call.url === '/api/chat/stream')).message,
+    'Why was I charged a delivery fee?');
+});
+
 test('chat controller restores history with formatted Markdown, literal user text, sources and orders', async () => {
   const hostile = '<img src=x onerror=alert(1)>';
   const history = [

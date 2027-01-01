@@ -51,6 +51,10 @@ const chatLoadErrorMessage = document.getElementById('chat-load-error-message');
 const chatRetry = document.getElementById('chat-retry');
 const sampleButtons = Array.from(document.querySelectorAll('[data-sample-question]'));
 
+const supportMain = document.getElementById('support-main');
+const ordersDrawer = document.getElementById('orders-drawer');
+const ordersToggle = document.getElementById('orders-toggle');
+const ordersClose = document.getElementById('orders-close');
 const ordersList = document.getElementById('orders-list');
 const ordersSubtitle = document.getElementById('orders-subtitle');
 const ordersStatus = document.getElementById('orders-status');
@@ -745,7 +749,7 @@ chatInput.addEventListener('keydown', (event) => {
 for (const button of sampleButtons) {
   button.addEventListener('click', () => {
     if (!composerEnabled || sendGate.busy) return;
-    chatInput.value = button.textContent.trim();
+    chatInput.value = button.getAttribute('data-sample-question') || button.textContent.trim();
     autoGrowInput();
     syncSendButton();
     hideChatError();
@@ -755,6 +759,32 @@ for (const button of sampleButtons) {
 chatRetry.addEventListener('click', () => {
   void loadHistory();
 });
+
+function setOrdersOpen(open) {
+  // Move focus before applying inert on close; opening is explicitly user initiated.
+  if (!open) ordersToggle.focus();
+  supportMain.setAttribute('data-orders-open', String(open));
+  ordersToggle.setAttribute('aria-expanded', String(open));
+  ordersDrawer.setAttribute('aria-hidden', String(!open));
+  if (open) {
+    ordersDrawer.removeAttribute('inert');
+    ordersClose.focus({ preventScroll: true });
+  } else {
+    ordersDrawer.setAttribute('inert', '');
+  }
+}
+
+ordersToggle.addEventListener('click', () => {
+  setOrdersOpen(ordersToggle.getAttribute('aria-expanded') !== 'true');
+});
+ordersClose.addEventListener('click', () => setOrdersOpen(false));
+ordersDrawer.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    setOrdersOpen(false);
+  }
+});
+
 ordersRefresh.addEventListener('click', () => {
   void loadOrders({ refreshing: orders.length > 0 });
 });
