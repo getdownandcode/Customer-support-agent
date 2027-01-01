@@ -996,7 +996,8 @@ h3 {
   transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -1017,7 +1018,7 @@ h3 {
   color: var(--color-ink);
 }
 
-.button--quiet:hover:not(:disabled) {
+.button--quiet:hover:not(:disabled, [aria-disabled="true"]) {
   background-color: var(--color-secondary);
 }
 
@@ -1675,3 +1676,12 @@ a.button {
   .request-filters select { min-height: 44px; min-width: 0; width: 100%; font-size: 1rem; }
   .requests-header .button { min-height: 44px; }
 }
+
+.notification-count {
+  padding: 0 .45em;
+  border-radius: 1em;
+  background: var(--color-ink);
+  color: var(--color-on-primary);
+  font-variant-numeric: tabular-nums;
+}
+.notification-unread { border-inline-start: 3px solid var(--color-accent-blue); }

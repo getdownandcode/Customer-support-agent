@@ -336,3 +336,12 @@ Quiesce traffic and archive the full 0006 database (including replies/notes/even
 before rollback. Restore a matched pre-upgrade code+database snapshot offline, or
 keep 0006-compatible readers. The downgrade refuses populated replies or reopened
 history instead of deleting it. Ordinary code rollback must not silently lose data.
+
+## Customer notifications (QB-005)
+
+| Route | Response |
+| --- | --- |
+| `GET /api/notifications?limit=20&cursor=…` | `{items, next_cursor, unread_count}`. Omit the cursor for the first page; pass the returned opaque cursor for the next. A null cursor ends the list. |
+| `POST /api/notifications/{id}/read` | `{id, read_at, unread_count}`. Repeating a successful read preserves the original timestamp. Missing and other customers' IDs both return 404. |
+
+Each item contains `id`, `kind` (`refund_reviewed`, `ticket_reply` or `ticket_resolved`), `request_kind` (`refund` or `ticket`), `request_id`, `message`, `created_at` and nullable `read_at`. Links use the request kind and ID, not the notification ID. The unread count is for the recipient's entire inbox, not just this page. Both routes are bound to the current customer session, use the existing tab-binding checks and return `Cache-Control: no-store`; marking read also requires CSRF protection.

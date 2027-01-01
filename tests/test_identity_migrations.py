@@ -452,7 +452,7 @@ def test_alembic_cli_upgrades_isolated_postgres_schema_via_search_path():
                 if public_has_version_after
                 else None
             )
-        assert version == "0006_support_inbox"
+        assert version == "0007_notifications"
         assert public_has_version_after == public_has_version
         assert public_version_after == public_version_before
 
@@ -749,7 +749,7 @@ def test_postgres_fresh_migration_via_injected_connection_is_idempotent():
             extension = connection.execute(
                 text("SELECT extname FROM pg_extension WHERE extname = 'vector'")
             ).scalar_one()
-        assert version == "0006_support_inbox"
+        assert version == "0007_notifications"
         assert extension == "vector"
 
 
@@ -769,7 +769,7 @@ def test_postgres_legacy_seeded_schema_adopts_and_preserves_data():
             version = connection.execute(
                 text(f'SELECT version_num FROM "{schema}".alembic_version')
             ).scalar_one()
-        assert version == "0006_support_inbox"
+        assert version == "0007_notifications"
         with Session(target) as session:
             assert [c.name for c in session.scalars(select(Customer).order_by(Customer.id))] == [
                 "Aarav",
@@ -808,7 +808,7 @@ def test_postgres_legacy_adoption_works_via_search_path_without_translate_map():
             version = connection.execute(
                 text(f'SELECT version_num FROM "{schema}".alembic_version')
             ).scalar_one()
-        assert version == "0006_support_inbox"
+        assert version == "0007_notifications"
         assert "identities" in inspect(admin).get_table_names(schema=schema)
 
 

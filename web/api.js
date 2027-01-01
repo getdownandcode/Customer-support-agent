@@ -8,6 +8,8 @@ const ORDER_STATUSES = new Set([
 const REFUND_STATUSES = new Set(['approved', 'pending', 'rejected']);
 const TICKET_STATUSES = new Set(['open', 'closed']);
 const AUTH_ROLES = new Set(['customer', 'staff']);
+const NOTIFICATION_KINDS = new Set(['refund_reviewed', 'ticket_reply', 'ticket_resolved']);
+const REQUEST_KINDS = new Set(['refund', 'ticket']);
 const VALID_LOGIN_URL = '/auth/login';
 
 export class ApiError extends Error {
@@ -777,6 +779,27 @@ export function createApi(fetchImpl, baseUrl = '') {
 
     async listOrders() {
       return parseOrderList(await json('/api/orders'));
+    },
+
+    async listNotifications({ cursor = null } = {}) {
+      const query = new URLSearchParams({ limit: '20' });
+      if (cursor) query.set('cursor', cursor);
+      const page = requireObject(await json(`/api/notifications?${query}`, { cache: 'no-store', bindSession: true }));
+      return { items: requireArray(page.items).map((entry) => {
+        const row = requireObject(entry);
+        return { id: requireInteger(row.id, { min: 1 }),
+          kind: requireOneOf(row.kind, NOTIFICATION_KINDS),
+          request_kind: requireOneOf(row.request_kind, REQUEST_KINDS),
+          request_id: requireInteger(row.request_id, { min: 1 }), message: requireString(row.message),
+          created_at: requireString(row.created_at), read_at: requireNullableString(row.read_at) };
+      }), next_cursor: requireNullableString(page.next_cursor), unread_count: requireInteger(page.unread_count) };
+    },
+
+    async markNotificationRead(id) {
+      if (!Number.isSafeInteger(id) || id < 1) throw malformed();
+      const row = requireObject(await json(`/api/notifications/${id}/read`, { method: 'POST', cache: 'no-store' }));
+      if (row.id !== id) throw malformed({ ambiguous: true });
+      return { id, read_at: requireString(row.read_at), unread_count: requireInteger(row.unread_count) };
     },
 
     async listRequests({ cursor = null, kind = null, status = null } = {}) {

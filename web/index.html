@@ -26,6 +26,8 @@
           </button>
           <span id="demo-chip" class="demo-chip" hidden>Local demo</span>
           <span id="account-name" class="account-name" hidden></span>
+          <button id="notifications-toggle" class="button button--quiet button--compact" type="button"
+            aria-controls="notifications" aria-expanded="false" hidden>Updates <span id="notifications-badge" class="notification-count" hidden></span></button>
           <a id="admin-link" class="nav-link" href="admin.html" hidden>Admin</a>
           <a id="sign-in-link" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
           <button id="sign-out-button" class="button button--quiet button--compact" type="button" hidden>Sign out</button>
@@ -144,6 +146,16 @@
         </section>
 
       </div>
+      <section id="notifications" class="requests-workspace" aria-labelledby="notifications-title" hidden>
+        <div class="requests-header">
+          <div><h2 id="notifications-title" tabindex="-1">Your updates</h2>
+            <p class="muted">Refund decisions and replies from support.</p></div>
+          <button id="notifications-refresh" class="button button--quiet" type="button">Refresh</button>
+        </div>
+        <p id="notifications-status" class="status-line" role="status"></p>
+        <div id="notifications-list" class="requests-list"></div>
+        <button id="notifications-more" class="button button--quiet" type="button" hidden>Load older updates</button>
+      </section>
       <section id="requests" class="requests-workspace" aria-labelledby="requests-title">
         <div class="requests-header">
           <div>

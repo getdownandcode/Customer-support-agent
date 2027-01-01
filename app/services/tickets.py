@@ -22,6 +22,7 @@ from app.schemas import (
     StaffTicketSummary,
     TicketMessageOut,
 )
+from app.services.notifications import emit_notification
 from app.services.orders import OrderNotFoundError, _is_valid_id
 from app.services.request_events import record_ticket_event
 
@@ -143,9 +144,13 @@ def link_ticket_origin(
 
 
 def _lock_ticket_row(db: Session, ticket_id: int):
-    stmt = select(Ticket.id, Ticket.status, Ticket.assigned_identity_id, Ticket.assigned_at).where(
-        Ticket.id == ticket_id
-    )
+    stmt = select(
+        Ticket.id,
+        Ticket.customer_id,
+        Ticket.status,
+        Ticket.assigned_identity_id,
+        Ticket.assigned_at,
+    ).where(Ticket.id == ticket_id)
     if db.get_bind().dialect.name == "postgresql":
         stmt = stmt.with_for_update()
     return db.execute(stmt).one_or_none()
@@ -299,6 +304,17 @@ def add_staff_reply(
         )
         db.add(message)
         db.flush()
+        if not private:
+            emit_notification(
+                db,
+                customer_id=current.customer_id,
+                event_key=f"ticket-message:{message.id}",
+                kind="ticket_reply",
+                request_kind="ticket",
+                request_id=ticket_id,
+                message="Support replied to your ticket.",
+                created_at=message.created_at,
+            )
         return Result(
             ok=True,
             message="Private note added." if private else "Public reply added.",

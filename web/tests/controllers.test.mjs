@@ -86,6 +86,7 @@ async function loadController({
       cache: options.cache,
     };
     calls.push(call);
+    if (url === '/api/notifications?limit=20') return jsonResponse({ items: [], next_cursor: null, unread_count: 0 });
     if (url === '/api/requests') return jsonResponse({ items: [], next_cursor: null });
     if (url === '/api/auth/me' && authMe !== undefined) {
       return jsonResponse(authMe);
@@ -276,7 +277,7 @@ test('chat controller restores history with formatted Markdown, literal user tex
 
   assert.deepEqual(
     calls.map((call) => call.url).sort(),
-    ['/api/auth/me', '/api/chat/conv-ui-1', '/api/orders', '/api/requests']
+    ['/api/auth/me', '/api/chat/conv-ui-1', '/api/notifications?limit=20', '/api/orders', '/api/requests']
   );
   assert.equal(document.getElementById('demo-chip').hidden, false);
   assert.equal(document.getElementById('admin-link').hidden, false);

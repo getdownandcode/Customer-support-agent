@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -295,3 +296,29 @@ class RequestEvent(Base):
     customer_message: Mapped[str] = mapped_column(Text)
     private_note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+
+
+class Notification(Base):
+    """One customer-facing notice per durable source event and recipient."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "event_key", name="uq_notifications_recipient_event"),
+        CheckConstraint(
+            "(kind = 'refund_reviewed' AND request_kind = 'refund') OR "
+            "(kind IN ('ticket_reply', 'ticket_resolved') AND request_kind = 'ticket')",
+            name="notification_kind_matches_target",
+        ),
+        Index("ix_notifications_recipient_id", "customer_id", "id"),
+        Index("ix_notifications_recipient_unread", "customer_id", "read_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"))
+    event_key: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(20))
+    request_kind: Mapped[str] = mapped_column(String(8))
+    request_id: Mapped[int]
+    message: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    read_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

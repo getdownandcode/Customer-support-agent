@@ -9,6 +9,7 @@ import {
 } from './core.js';
 import { createEl, replaceChildren } from './dom.js';
 import { renderMarkdown } from './markdown.js';
+import { createNotificationsUi } from './notifications-ui.js';
 import { createRefundUi } from './refund-ui.js';
 import { createRequestsUi, requestHref } from './requests-ui.js';
 import {
@@ -78,6 +79,11 @@ let composerEnabled = false;
 const requestsUi = createRequestsUi(document, {
   api, onSessionExpired: handleSessionExpired,
   onNavigate: (hash) => { window.history.replaceState(null, '', hash); },
+});
+
+const notificationsUi = createNotificationsUi(document, {
+  api, onSessionExpired: handleSessionExpired,
+  onSameRoute: (hash) => requestsUi.navigate(hash),
 });
 
 const refundUi = createRefundUi(document, {
@@ -268,7 +274,8 @@ function setOrdersPlaceholder(message, subtitle = '') {
 function clearPrivateData({ preserveDraft = false } = {}) {
   authEpoch += 1;
   refundUi.clear();
-  requestsUi.clear();
+  requestsUi.clear({ preserveDraft });
+  notificationsUi.clear();
   historyRequest += 1;
   ordersRequest += 1;
   historyReady = false;
@@ -349,7 +356,8 @@ async function bootstrapAuth() {
     }
     void loadHistory();
     void loadOrders();
-    void requestsUi.start(window.location?.hash);
+    if (auth.customer) void notificationsUi.start();
+    void requestsUi.start(window.location?.hash, auth.customer?.id ?? null);
   } catch (error) {
     if (requestId !== authRequest) return;
     currentAuth = null;

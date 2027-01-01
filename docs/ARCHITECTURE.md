@@ -202,3 +202,9 @@ replies, notes, resolve and reopen persist in their own transactions with reques
 bounded, tool-free and read-only; private notes are excluded and provider failures
 return 503 while the inbox remains usable. Customer tracking shows public replies
 only and accepts replies scoped to the owning customer.
+
+## Customer notifications
+
+The refund review, public staff reply and ticket close paths add a notification in the same database transaction as the request event. A unique event/recipient pair deduplicates delivery; a rolled-back event produces no notification. Private notes, customer replies and reopening do not notify. The browser polls while visible; no queue, push service or persistent worker is required.
+
+**Release order:** `0007_notifications` follows `0006_support_inbox`. Apply it before deploying code that writes or reads notifications. It adds storage for new events without backfilling historical events. QB-005 depends on QB-004: resolve the parent review and verify the combined stack before production. To roll back the application, leave the new table in place: existing notifications survive, but events handled by old code during rollback are not captured. A schema downgrade drops notification history and read state; archive them first if a downgrade is unavoidable.
