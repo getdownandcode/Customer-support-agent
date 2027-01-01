@@ -1,13 +1,16 @@
 -- READ ONLY. Run in the confirmed resource's Vercel Database > Query editor.
-SELECT current_database() AS database_name, current_schema() AS active_schema,
+SELECT statement_timestamp() AS observed_at, current_setting('server_version') AS server_version,
+       current_database() AS database_name, current_schema() AS active_schema,
        version_num,
        to_regclass('public.request_events') IS NOT NULL AS request_events_exists,
        to_regclass('public.request_events_id_seq') IS NOT NULL AS event_sequence_exists,
+       to_regclass('public.request_events_pkey') IS NOT NULL AS primary_index_exists,
        to_regclass('public.ix_request_events_refund_id') IS NOT NULL AS refund_index_exists,
        to_regclass('public.ix_request_events_ticket_id') IS NOT NULL AS ticket_index_exists
 FROM public.alembic_version;
 -- Expect exactly one row: public / 0004_refund_proposals / all false.
--- Capture these counts before and after; existing operational counts must match.
+-- Capture counts before and after as observations. Concurrent app traffic can change them;
+-- see the handoff for reconciliation. Unequal counts alone do not indicate migration failure.
 SELECT 'customers' AS table_name, count(*) AS row_count FROM public.customers
 UNION ALL SELECT 'orders', count(*) FROM public.orders
 UNION ALL SELECT 'order_items', count(*) FROM public.order_items

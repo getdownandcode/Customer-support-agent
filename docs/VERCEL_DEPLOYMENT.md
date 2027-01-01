@@ -49,7 +49,8 @@ secrets or replace the database. Report this specific access limitation.
 3. Apply to confirmed **Preview first**. Capture read-only preflight and postflight
    structure/revision/count evidence, then smoke-test only disposable Preview data.
 4. Only after Preview passes, apply identical reviewed additive SQL to confirmed
-   **Production**. Verify structure/revision and preserved counts read-only. Never
+   **Production**. Verify structure/revision and reconcile observed counts read-only, accounting
+   for concurrent application writes as described in the release handoff. Never
    perform test customer mutations on Production.
 5. No merge until both database revisions are confirmed. A passing build or
    `/health` response cannot substitute for migration/schema verification.

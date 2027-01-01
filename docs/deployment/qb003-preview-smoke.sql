@@ -7,6 +7,7 @@ SET LOCAL statement_timeout = '30s';
 DO $smoke$
 DECLARE
     customer_key integer; order_key integer; refund_key integer; ticket_key integer;
+    violated_constraint text;
 BEGIN
     IF current_schema() IS DISTINCT FROM 'public'
        OR (SELECT count(*) FROM public.alembic_version) <> 1
@@ -48,7 +49,8 @@ BEGIN
     UPDATE public.tickets SET status = 'closed' WHERE id = ticket_key;
     INSERT INTO public.request_events (ticket_id, kind, status, customer_message, created_at)
         VALUES (ticket_key, 'closed', 'closed', 'Disposable Preview resolution', now());
-    IF (SELECT count(*) FROM public.request_events WHERE ticket_id = ticket_key) <> 2 THEN
+    IF (SELECT status FROM public.tickets WHERE id = ticket_key) <> 'closed'
+       OR (SELECT count(*) FROM public.request_events WHERE ticket_id = ticket_key) <> 2 THEN
         RAISE EXCEPTION 'Ticket events missing';
     END IF;
     BEGIN
@@ -57,7 +59,10 @@ BEGIN
             VALUES (refund_key, ticket_key, 'created', 'pending', 'Invalid dual target', now());
         RAISE EXCEPTION 'Dual target was incorrectly accepted';
     EXCEPTION WHEN check_violation THEN
-        NULL;
+        GET STACKED DIAGNOSTICS violated_constraint = CONSTRAINT_NAME;
+        IF violated_constraint IS DISTINCT FROM 'request_event_target_valid' THEN
+            RAISE;
+        END IF;
     END;
 END
 $smoke$;

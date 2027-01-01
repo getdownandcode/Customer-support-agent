@@ -5,9 +5,11 @@ PR: https://github.com/getdownandcode/Customer-support-agent/pull/24
 Reviewed application head before this runbook addition: `8f3ce87f853fa0a9db87212d82d7d30344040974`.
 Its two required CI checks passed. New runbook/SQL changes require review and final CI.
 
-The Vercel plugin has no SQL execution tool. This thread's preview browser redirects
-both dashboard access and the Preview Query URL to Vercel login. Dot can use its
-existing authenticated Vercel browser; no database password or Neon SSO is needed.
+The Vercel plugin has no SQL execution tool. The Default browser profile is now
+signed into the existing Vercel team. Query access may require a separate
+Verify to Access Database challenge; the owner completes it directly in the
+browser. No authenticator code is supplied in chat or copied. Dot can also use
+its existing authenticated Vercel browser; no database password or Neon SSO is needed.
 Do not request, export or copy Production/Preview secrets.
 
 ## Confirm resources before each execution
@@ -32,7 +34,8 @@ remains true.
 
 1. Execute [qb003-preflight.sql](qb003-preflight.sql), read-only. Expect one version
    row, `active_schema=public`, `0004_refund_proposals`, and all event-object flags
-   false. Capture database name, resource identity, revision and operational counts.
+   false. Capture observation time, server version, database name, resource identity,
+   revision and operational counts.
 2. Execute the **entire** [qb003-0004-to-0005.sql](qb003-0004-to-0005.sql) as one
    Query submission. It is a single transaction with an exclusive revision-table
    lock, schema/revision/partial-state guards, exact additive DDL and a conditional
@@ -42,14 +45,27 @@ remains true.
 3. Execute [qb003-postflight.sql](qb003-postflight.sql), read-only. Expect public,
    `0005_request_events`, eight exact columns, validated PK + two FKs + check,
    three indexes including the PK index, the owned ID sequence, and zero events.
-   Compare the constraint/index definitions with the migration file. Re-run the
-   operational counts: all pre-existing counts must match.
+   Compare constraint/index definitions with the migration file. The constraint
+   query excludes PostgreSQL 18 NOT NULL catalog entries; verify nullability in
+   the column output. Re-run operational counts and reconcile concurrent traffic
+   using the rule below.
 4. Execute [qb003-preview-smoke.sql](qb003-preview-smoke.sql) **only on Preview**.
    It inserts disposable customer/order/refund/ticket/event rows, checks review
    rollback, closure and the target constraint, reports PASS, then rolls everything
    back. Sequence gaps may remain; no existing rows are modified. This is a SQL
    storage smoke, not an HTTP/auth/business-rule smoke. Recheck counts afterward.
-5. Record all evidence before proceeding to Production. Stop on any mismatch.
+5. Record all evidence before proceeding to Production. Stop on a schema,
+   constraint, revision or unexplained data-loss mismatch.
+
+Count reconciliation: preflight and postflight are separate snapshots while the
+app remains live. Login, chat and request activity may legitimately change counts
+between them, including auth-state cleanup. Do not treat count inequality alone
+as migration failure or repeat an already-committed migration. Record timestamps
+and deltas; reconcile differences against authorized application activity. The
+reviewed migration has no DML on operational tables. Require an explanation for
+any apparent data loss before proceeding, without reading/exporting customer
+content, disabling security, resetting data, or changing rows to make counts match.
+A stable count is supporting evidence, not a proof of full data preservation.
 
 ## Production, second
 

@@ -16,17 +16,17 @@ mutable application model metadata or use autogenerate.
   programmatic migration entrypoints for an engine or injected connection.
 - Local Docker copies `alembic.ini` and `migrations/` into the app image. Local
   startup and `scripts.seed` apply migrations before using the database.
-- Hosted builds and cold starts never migrate. Explicit preparation
-  (`scripts.prepare_vercel`) applies migrations before seeding/indexing.
+- Hosted builds and cold starts never migrate. Existing-project releases use the
+  reviewed SQL in the authenticated Vercel Query editor, Preview then Production.
+  See [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md). `scripts.prepare_vercel` is a
+  historical initial-setup utility that can seed/index; do not use it for these
+  existing hosted resources.
 
 ```sh
-# Local or any database configured by DATABASE_URL
+# Local isolated development database only; not a hosted release procedure
 uv run alembic current
 uv run alembic upgrade head
 
-# Hosted explicit setup (never run during a build/cold start)
-uv run --env-file .env.vercel.local python -m scripts.prepare_vercel
-uv run --env-file .env.vercel.local python -m scripts.prepare_vercel --check
 ```
 
 ## Fresh and legacy databases
@@ -101,13 +101,15 @@ auth layer.
 ## QB-003 request events
 
 `0005_request_events` adds one event table and its refund/ticket indexes. It does
-not alter, reseed or backfill existing requests. Run the usual preparation against
-the intended hosted database before deploying QB-003; hosted cold starts remain
-read-only setup paths. Ticket 2 code can run against this additive schema, but
+not alter, reseed or backfill existing requests. Use the guarded
+[QB-003 Query handoff](deployment/QB003_QUERY_HANDOFF.md), Preview first and then
+Production, before merging. Do not run hosted preparation, seed/index, reset or
+downgrade on either existing resource; hosted cold starts perform no setup. Ticket 2 code can run against this additive schema, but
 writes from that older code cannot acquire tracking history retroactively.
 
 A representative SQLite and PostgreSQL test upgrades an existing 0004 database,
 checks legacy requests and their limited history, records a review, downgrades to
 0004 and checks the review's current status and existing ticket survive. Downgrade
-drops only events. Roll code back first and retain a backup if event history must
-be preserved. The app never automatically downgrades or resets deployed data.
+drops only events in these isolated test cases. This is not authorization to
+downgrade either hosted resource. The app never automatically downgrades or
+resets deployed data.

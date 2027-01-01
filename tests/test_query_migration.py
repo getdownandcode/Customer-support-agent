@@ -65,8 +65,11 @@ def test_query_editor_migration_matches_alembic_and_refuses_replay(engine, sessi
             cursor.execute(f'SELECT count(*) FROM "{schema}".request_events')
             assert cursor.fetchone()[0] == 0
     finally:
-        driver.autocommit = False
-        raw.close()
+        try:
+            driver.rollback()
+            driver.autocommit = False
+        finally:
+            raw.close()
 
 
 @pytest.mark.parametrize("failure", ["wrong_schema", "partial", "ddl_failure"])
@@ -110,5 +113,58 @@ def test_query_editor_migration_guards_leave_revision_and_data_unchanged(engine,
             cursor.execute(f'SELECT count(*) FROM "{schema}".orders')
             assert cursor.fetchone()[0] == before
     finally:
-        driver.autocommit = False
-        raw.close()
+        try:
+            driver.rollback()
+            driver.autocommit = False
+        finally:
+            raw.close()
+
+
+@pytest.mark.parametrize("damage", ["suppressed_closure", "different_constraint"])
+def test_preview_smoke_rejects_false_passes(engine, session, damage):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Query-editor migration is PostgreSQL-only")
+    from psycopg.errors import CheckViolation
+
+    schema = engine.get_execution_options()["schema_translate_map"][None]
+    session.close()
+    with engine.begin() as connection:
+        if damage == "suppressed_closure":
+            connection.exec_driver_sql(
+                f'CREATE FUNCTION "{schema}".suppress_closure() RETURNS trigger '
+                "LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$"
+            )
+            connection.exec_driver_sql(
+                f'CREATE TRIGGER suppress_closure BEFORE UPDATE ON "{schema}".tickets '
+                f'FOR EACH ROW EXECUTE FUNCTION "{schema}".suppress_closure()'
+            )
+        else:
+            connection.exec_driver_sql(
+                f'ALTER TABLE "{schema}".request_events DROP CONSTRAINT request_event_target_valid'
+            )
+            connection.exec_driver_sql(
+                f'ALTER TABLE "{schema}".request_events ADD CONSTRAINT different_target_check '
+                "CHECK (NOT (refund_id IS NOT NULL AND ticket_id IS NOT NULL))"
+            )
+    sql = (SQL_DIR / "qb003-preview-smoke.sql").read_text()
+    sql = sql.replace("public.", f'"{schema}".').replace("'public'", f"'{schema}'")
+    raw = engine.raw_connection()
+    driver = raw.driver_connection
+    driver.autocommit = True
+    try:
+        with driver.cursor() as cursor:
+            cursor.execute(f'SET search_path TO "{schema}", public')
+            error = RaiseException if damage == "suppressed_closure" else CheckViolation
+            with pytest.raises(error) as caught:
+                cursor.execute(sql)
+            if damage == "different_constraint":
+                assert caught.value.diag.constraint_name == "different_target_check"
+            cursor.execute("ROLLBACK")
+            cursor.execute(f'SELECT count(*) FROM "{schema}".request_events')
+            assert cursor.fetchone()[0] == 0
+    finally:
+        try:
+            driver.rollback()
+            driver.autocommit = False
+        finally:
+            raw.close()
