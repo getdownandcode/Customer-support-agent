@@ -165,13 +165,75 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       const timeline = node('ol', null, { 'aria-label': 'Request history' }, 'request-timeline');
       for (const event of request.events) {
         const entry = node('li');
-        entry.appendChild(node('p', statusLabel(event.status), {}, 'request-event-status'));
+        const eventLabel = event.kind === 'reopened' ? 'Reopened' : statusLabel(event.status);
+        entry.appendChild(node('p', eventLabel, {}, 'request-event-status'));
         entry.appendChild(node('p', event.customer_message));
         entry.appendChild(time(event.created_at));
         timeline.appendChild(entry);
       }
       card.appendChild(timeline);
       if (!request.events.length) card.appendChild(node('p', 'No recorded events.', {}, 'muted'));
+      if (request.kind === 'ticket') {
+        card.appendChild(node('h4', 'Replies'));
+        card.appendChild(node('p', 'Private staff notes are never shown here.', {}, 'muted'));
+        if (request.replies?.length) {
+          const replies = node('ol', null, { 'aria-label': 'Ticket replies' }, 'request-timeline');
+          for (const reply of request.replies) {
+            const entry = node('li');
+            entry.appendChild(node('p',
+              reply.author_type === 'staff' ? 'Support team' : 'You',
+              {}, 'request-event-status'));
+            entry.appendChild(node('p', reply.body));
+            entry.appendChild(time(reply.created_at));
+            replies.appendChild(entry);
+          }
+          card.appendChild(replies);
+        } else {
+          card.appendChild(node('p', 'No replies yet.', {}, 'muted'));
+        }
+        const form = node('form', null, { novalidate: true }, 'request-reply');
+        const label = node('label', 'Reply to support');
+        label.setAttribute('for', `request-reply-${kind}-${id}`);
+        const input = node('textarea', null, {
+          id: `request-reply-${kind}-${id}`,
+          name: 'body',
+          rows: '2',
+          maxlength: '4000',
+          placeholder: 'Write a reply to support…',
+        });
+        const send = node('button', 'Send reply', { type: 'submit' }, 'button button--primary button--compact');
+        const replyError = node('p', null, { role: 'alert' }, 'feedback feedback--error');
+        replyError.hidden = true;
+        form.appendChild(label);
+        form.appendChild(input);
+        form.appendChild(send);
+        form.appendChild(replyError);
+        let sending = false;
+        form.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const text = String(input.value || '').trim();
+          if (!text || sending || typeof api.replyToTicket !== 'function') return;
+          sending = true;
+          send.disabled = true;
+          replyError.hidden = true;
+          try {
+            await api.replyToTicket(id, text);
+            if (!active || selected?.kind !== kind || selected?.id !== id) return;
+            await open(kind, id, { focus: false });
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+              if (error.sessionExpired !== false) onSessionExpired();
+              return;
+            }
+            replyError.textContent = 'Could not send your reply. Please try again.';
+            replyError.hidden = false;
+          } finally {
+            sending = false;
+            send.disabled = false;
+          }
+        });
+        card.appendChild(form);
+      }
       replaceChildren(doc, detail, [card]);
       if (focus) detailHeading.focus();
       selected.focusPending = false;

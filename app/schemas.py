@@ -68,6 +68,75 @@ class TicketOut(BaseModel):
     created_at: datetime
 
 
+class PublicTicketReply(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    author_type: Literal["staff", "customer"]
+    body: str
+    created_at: datetime
+
+
+class TicketMessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ticket_id: int
+    author_type: Literal["staff", "customer"]
+    author_staff_id: int | None
+    visibility: Literal["public", "private"]
+    body: str
+    created_at: datetime
+
+
+class StaffTicketSummary(BaseModel):
+    id: int
+    customer_id: int
+    customer_name: str
+    order_id: int | None
+    summary: str
+    status: TicketStatus
+    created_at: datetime
+    origin_conversation_id: str | None
+    legacy_context: bool
+    assigned_identity_id: int | None
+    assigned_at: datetime | None
+    assigned_to_me: bool
+
+
+class ConversationMessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    role: str
+    content: str
+    created_at: datetime
+
+
+class StaffTicketDetail(StaffTicketSummary):
+    order: OrderOut | None
+    conversation_messages: list[ConversationMessageOut]
+    thread: list[TicketMessageOut]
+
+
+class StaffMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+
+
+class AssignTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    identity_id: int = Field(strict=True, ge=1, le=2_147_483_647)
+
+
+class TicketSummaryOut(BaseModel):
+    summary: str
+    generated: Literal[True] = True
+    label: str = "AI-generated summary"
+
+
 class Source(BaseModel):
     source: str
     section: str
@@ -151,7 +220,7 @@ class RequestEventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    kind: Literal["created", "reviewed", "closed"]
+    kind: Literal["created", "reviewed", "closed", "reopened"]
     status: RequestStatus
     customer_message: str
     created_at: datetime
@@ -160,6 +229,13 @@ class RequestEventOut(BaseModel):
 class RequestDetail(RequestSummary):
     legacy_history: bool
     events: list[RequestEventOut]
+    replies: list[PublicTicketReply] = Field(default_factory=list)
+
+
+class CustomerReplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(min_length=1, max_length=4000, pattern=r"\S")
 
 
 class RequestPage(BaseModel):

@@ -8,8 +8,14 @@ from sqlalchemy import Integer, String, and_, cast, literal, or_, select, union_
 from sqlalchemy.orm import Session
 
 from app.db import session_scope
-from app.models import Order, Refund, RequestEvent, Ticket
-from app.schemas import RequestDetail, RequestEventOut, RequestPage, RequestSummary
+from app.models import Order, Refund, RequestEvent, Ticket, TicketMessage
+from app.schemas import (
+    PublicTicketReply,
+    RequestDetail,
+    RequestEventOut,
+    RequestPage,
+    RequestSummary,
+)
 from app.services.orders import _is_valid_id
 
 
@@ -173,6 +179,19 @@ def get_request(
             for row in rows
             if row["event_id"] is not None
         ]
+        replies: list[PublicTicketReply] = []
+        if kind == "ticket":
+            replies = [
+                PublicTicketReply.model_validate(message)
+                for message in db.scalars(
+                    select(TicketMessage)
+                    .where(
+                        TicketMessage.ticket_id == request_id,
+                        TicketMessage.visibility == "public",
+                    )
+                    .order_by(TicketMessage.id.asc())
+                )
+            ]
         return RequestDetail(
             kind=kind,
             **{
@@ -181,4 +200,5 @@ def get_request(
             },
             legacy_history=not any(event.kind == "created" for event in events),
             events=events,
+            replies=replies,
         )

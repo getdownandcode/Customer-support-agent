@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 
 from app.access import AuthGuard, is_admin_path
 from app.agent.llm import LLMError
-from app.api import admin, auth, chat, orders, refunds, requests
+from app.api import admin, auth, chat, orders, refunds, requests, support
 from app.api.dependencies import require_staff
 from app.api.errors import public_error
 from app.config import PROJECT_ROOT, get_settings
@@ -88,6 +88,7 @@ def create_app() -> FastAPI:
     app.include_router(refunds.router)
     app.include_router(requests.router)
     app.include_router(admin.router)
+    app.include_router(support.router)
 
     @app.get("/admin", include_in_schema=False, dependencies=[Depends(require_staff)])
     @app.get("/admin.html", include_in_schema=False, dependencies=[Depends(require_staff)])

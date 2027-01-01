@@ -128,10 +128,17 @@ See [Vercel deployment](VERCEL_DEPLOYMENT.md) for exact settings and limitations
 | GET | `/api/chat/{conversation_id}` | Current customer's persisted history, oldest first |
 | GET | `/api/orders` | Current customer's orders, newest first |
 | GET | `/api/requests` | Filtered customer-owned request page with keyset cursor |
-| GET | `/api/requests/{kind}/{id}` | Owned request with public timeline and legacy-history flag |
+| GET | `/api/requests/{kind}/{id}` | Owned request with public timeline, legacy-history flag and public ticket replies |
+| POST | `/api/requests/ticket/{id}/replies` | Customer-owned public reply on a ticket |
 | GET | `/api/admin/refunds` | Pending refunds |
 | POST | `/api/admin/refunds/{id}` | Approve/reject a pending refund; stale decisions return 409 |
-| GET | `/api/admin/tickets` | Open tickets |
+| GET | `/api/admin/tickets` | Open tickets (legacy list contract) |
+| GET | `/api/admin/support/tickets` | Staff ticket inbox with status/assignment filters |
+| GET | `/api/admin/support/tickets/{id}` | Staff ticket detail: order, originating conversation, thread |
+| POST | `/api/admin/support/tickets/{id}/claim\|assign` | Atomic claim or explicit staff assignment (409 on claim race) |
+| POST | `/api/admin/support/tickets/{id}/replies\|notes` | Persist staff public reply or private staff note |
+| POST | `/api/admin/support/tickets/{id}/resolve\|reopen` | Close/open ticket and persist request events |
+| POST | `/api/admin/support/tickets/{id}/summary` | Optional bounded AI summary (503 on outage) |
 | GET | `/health` | Database connectivity |
 | GET | `/`, `/admin` | Chat and admin pages |
 
@@ -180,4 +187,18 @@ for deterministic keyset pages and a single joined statement for consistent deta
 status/history. Explicit public DTOs exclude private notes. The plain-JS request
 section shares the app's session lifecycle, restores detail links on reload, and
 refreshes after committed/reconciled actions. No provider or background worker is
-involved. Staff inbox mutation routes and replies remain QB-004.
+involved.
+
+## Staff support inbox
+
+`ticket_messages` stores public staff/customer replies and staff-only private notes
+separately from agent `messages`, so staff text never enters model context or
+refund confirmation state. Tickets link to the originating conversation/message
+only after server-side customer ownership checks; legacy tickets keep null linkage
+and show `legacy_context`. Staff inbox routes live under `/api/admin/support/`
+and require live staff authorization plus CSRF on writes. Claim uses a ticket row
+lock and returns 409 to the loser; replies, notes, resolve and reopen persist in
+their own transactions with request events. The staff summary endpoint is on-demand,
+bounded, tool-free and read-only; private notes are excluded and provider failures
+return 503 while the inbox remains usable. Customer tracking shows public replies
+only and accepts replies scoped to the owning customer.

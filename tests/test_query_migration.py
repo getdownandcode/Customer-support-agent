@@ -35,9 +35,12 @@ def test_query_editor_migration_matches_alembic_and_refuses_replay(engine, sessi
             "indexes": inspector.get_indexes("request_events", schema=schema),
         }
 
-    expected = signature()
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    with engine.begin() as connection:
+        cfg.attributes["connection"] = connection
+        command.downgrade(cfg, "0005_request_events")
+    expected = signature()
     with engine.begin() as connection:
         cfg.attributes["connection"] = connection
         command.downgrade(cfg, "0004_refund_proposals")
@@ -128,6 +131,11 @@ def test_preview_smoke_rejects_false_passes(engine, session, damage):
 
     schema = engine.get_execution_options()["schema_translate_map"][None]
     session.close()
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    with engine.begin() as connection:
+        cfg.attributes["connection"] = connection
+        command.downgrade(cfg, "0005_request_events")
     with engine.begin() as connection:
         if damage == "suppressed_closure":
             connection.exec_driver_sql(

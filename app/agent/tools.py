@@ -198,12 +198,31 @@ def validate_tool_arguments(
         )
 
 
+def _link_ticket_origin(
+    ticket_id: object,
+    customer_id: int,
+    conversation_id: str | None,
+    origin_message_id: int | None,
+    session: Session,
+) -> None:
+    if isinstance(ticket_id, int) and conversation_id is not None and origin_message_id is not None:
+        tickets_service.link_ticket_origin(
+            ticket_id,
+            customer_id,
+            conversation_id,
+            origin_message_id,
+            session=session,
+        )
+
+
 def _dispatch_tool(
     tool_name: str,
     validated_args: _StrictArgs,
     *,
     customer_id: int,
     session: Session,
+    conversation_id: str | None = None,
+    origin_message_id: int | None = None,
 ) -> tuple[Result, list[Source]]:
     if tool_name == "search_docs":
         assert isinstance(validated_args, SearchDocsArgs)
@@ -254,14 +273,23 @@ def _dispatch_tool(
 
     if tool_name == "request_refund":
         assert isinstance(validated_args, RequestRefundArgs)
-        raw_result = refunds_service.request_refund(
-            customer_id,
-            validated_args.order_id,
-            validated_args.reason,
-            validated_args.item_ids,
-            session=session,
+        result = Result.model_validate(
+            refunds_service.request_refund(
+                customer_id,
+                validated_args.order_id,
+                validated_args.reason,
+                validated_args.item_ids,
+                session=session,
+            )
         )
-        return Result.model_validate(raw_result), []
+        _link_ticket_origin(
+            result.data.get("ticket_id"),
+            customer_id,
+            conversation_id,
+            origin_message_id,
+            session,
+        )
+        return result, []
 
     if tool_name == "create_ticket":
         assert isinstance(validated_args, CreateTicketArgs)
@@ -270,6 +298,13 @@ def _dispatch_tool(
             validated_args.summary,
             validated_args.order_id,
             session=session,
+        )
+        _link_ticket_origin(
+            ticket.id,
+            customer_id,
+            conversation_id,
+            origin_message_id,
+            session,
         )
         ticket_data = TicketOut.model_validate(ticket).model_dump(mode="json")
         return (
@@ -297,12 +332,19 @@ def execute_tool(
     *,
     customer_id: int,
     session: Session,
+    conversation_id: str | None = None,
+    origin_message_id: int | None = None,
 ) -> tuple[Result, list[Source]]:
     """Execute one validated tool inside a savepoint with server-injected customer_id."""
     try:
         with session.begin_nested():
             return _dispatch_tool(
-                tool_name, validated_args, customer_id=customer_id, session=session
+                tool_name,
+                validated_args,
+                customer_id=customer_id,
+                session=session,
+                conversation_id=conversation_id,
+                origin_message_id=origin_message_id,
             )
     except orders_service.OrderNotFoundError:
         order_id = getattr(validated_args, "order_id", None)

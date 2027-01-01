@@ -382,7 +382,7 @@ def test_migration_0004_preserves_rows_and_downgrades(engine):
         schema = (conn.get_execution_options().get("schema_translate_map") or {}).get(None)
         table = f'"{schema}".alembic_version' if schema else "alembic_version"
         assert conn.execute(text(f"SELECT version_num FROM {table}")).scalar_one() == (
-            "0005_request_events"
+            "0006_support_inbox"
         )
     with Session(engine) as db:
         assert db.get(Customer, 1).name == "Preserved"

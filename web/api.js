@@ -240,6 +240,66 @@ export function parseTicketList(value) {
   return requireArray(value).map(parseTicket);
 }
 
+function parseTicketReply(value) {
+  const reply = requireObject(value);
+  return {
+    id: requireInteger(reply.id, { min: 1 }),
+    author_type: requireOneOf(reply.author_type, new Set(['staff', 'customer'])),
+    body: requireString(reply.body),
+    created_at: requireString(reply.created_at),
+  };
+}
+
+function parseTicketMessage(value) {
+  const reply = parseTicketReply(value);
+  const message = value;
+  return {
+    ...reply,
+    ticket_id: requireInteger(message.ticket_id, { min: 1 }),
+    author_staff_id: message.author_staff_id === null ?
+      null : requireInteger(message.author_staff_id, { min: 1 }),
+    visibility: requireOneOf(message.visibility, new Set(['public', 'private'])),
+  };
+}
+
+export function parseInboxTicket(value) {
+  const ticket = requireObject(value);
+  return {
+    id: requireInteger(ticket.id, { min: 1 }),
+    customer_id: requireInteger(ticket.customer_id, { min: 1 }),
+    customer_name: requireString(ticket.customer_name),
+    order_id: ticket.order_id === null ? null : requireInteger(ticket.order_id, { min: 1 }),
+    summary: requireString(ticket.summary),
+    status: requireOneOf(ticket.status, TICKET_STATUSES),
+    created_at: requireString(ticket.created_at),
+    origin_conversation_id: requireNullableString(ticket.origin_conversation_id),
+    legacy_context: requireBoolean(ticket.legacy_context),
+    assigned_identity_id: ticket.assigned_identity_id === null ?
+      null : requireInteger(ticket.assigned_identity_id, { min: 1 }),
+    assigned_at: requireNullableString(ticket.assigned_at),
+    assigned_to_me: requireBoolean(ticket.assigned_to_me),
+  };
+}
+
+export function parseInboxTicketDetail(value) {
+  const ticket = parseInboxTicket(value);
+  const row = value;
+  return {
+    ...ticket,
+    order: row.order === null ? null : parseOrder(row.order),
+    conversation_messages: requireArray(row.conversation_messages).map((item) => {
+      const message = requireObject(item);
+      return {
+        id: requireInteger(message.id, { min: 1 }),
+        role: requireString(message.role),
+        content: requireString(message.content),
+        created_at: requireString(message.created_at),
+      };
+    }),
+    thread: requireArray(row.thread).map(parseTicketMessage),
+  };
+}
+
 function parseAuthCustomer(value) {
   if (value === null) return null;
   const customer = requireObject(value);
@@ -660,11 +720,17 @@ export function parseRequestDetail(value) {
     events: requireArray(row.events).map((value) => {
       const event = requireObject(value);
       return { id: requireInteger(event.id, { min: 1 }),
-        kind: requireOneOf(event.kind, new Set(['created', 'reviewed', 'closed'])),
+        kind: requireOneOf(event.kind, new Set(['created', 'reviewed', 'closed', 'reopened'])),
         status: requireOneOf(event.status, row.kind === 'refund' ? REFUND_STATUSES : TICKET_STATUSES),
         customer_message: requireString(event.customer_message),
         created_at: requireString(event.created_at) };
-    }) };
+    }),
+    replies: row.replies === undefined ? [] :
+      requireArray(row.replies).map((reply) => {
+        const parsed = parseTicketReply(reply);
+        if (parsed.author_type !== 'staff' && parsed.author_type !== 'customer') throw malformed();
+        return parsed;
+      }) };
 }
 
 export function createApi(fetchImpl, baseUrl = '') {
@@ -725,6 +791,14 @@ export function createApi(fetchImpl, baseUrl = '') {
     async getRequest(kind, id) {
       if (!['refund', 'ticket'].includes(kind) || !Number.isSafeInteger(id) || id < 1) throw malformed();
       return parseRequestDetail(await json(`/api/requests/${kind}/${id}`, { cache: 'no-store', bindSession: true }));
+    },
+
+    async replyToTicket(ticketId, body) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      const reply = await json(`/api/requests/ticket/${ticketId}/replies`, {
+        method: 'POST', cache: 'no-store', body: { body },
+      });
+      return parseTicketReply(reply);
     },
 
     async previewRefund({ order_id, reason, item_ids }) {
@@ -824,6 +898,75 @@ export function createApi(fetchImpl, baseUrl = '') {
     async listOpenTickets() {
       const tickets = parseTicketList(await json('/api/admin/tickets'));
       return tickets.filter((ticket) => ticket.status === 'open');
+    },
+
+    async listInboxTickets({ status = 'open', assignment = 'all', orderId = null, customerId = null } = {}) {
+      const query = new URLSearchParams({ status, assignment });
+      if (orderId !== null) query.set('order_id', String(orderId));
+      if (customerId !== null) query.set('customer_id', String(customerId));
+      const data = await json(`/api/admin/support/tickets?${query}`, { cache: 'no-store' });
+      return requireArray(data).map(parseInboxTicket);
+    },
+
+    async getInboxTicket(ticketId) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      return parseInboxTicketDetail(await json(`/api/admin/support/tickets/${ticketId}`, { cache: 'no-store' }));
+    },
+
+    async claimTicket(ticketId) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/claim`, {
+        method: 'POST', cache: 'no-store',
+      }));
+    },
+
+    async assignTicket(ticketId, identityId) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1 || !Number.isSafeInteger(identityId) || identityId < 1) {
+        throw malformed();
+      }
+      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/assign`, {
+        method: 'POST', cache: 'no-store', body: { identity_id: identityId },
+      }));
+    },
+
+    async replyTicket(ticketId, body) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/replies`, {
+        method: 'POST', cache: 'no-store', body: { body },
+      }));
+    },
+
+    async noteTicket(ticketId, body) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/notes`, {
+        method: 'POST', cache: 'no-store', body: { body },
+      }));
+    },
+
+    async resolveTicket(ticketId) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/resolve`, {
+        method: 'POST', cache: 'no-store',
+      }));
+    },
+
+    async reopenTicket(ticketId) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/reopen`, {
+        method: 'POST', cache: 'no-store',
+      }));
+    },
+
+    async summarizeTicket(ticketId) {
+      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
+      const data = requireObject(await json(`/api/admin/support/tickets/${ticketId}/summary`, {
+        method: 'POST', cache: 'no-store',
+      }));
+      return {
+        summary: requireString(data.summary),
+        generated: requireBoolean(data.generated),
+        label: requireString(data.label),
+      };
     },
   };
 }

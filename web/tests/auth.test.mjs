@@ -134,10 +134,16 @@ const sampleRefund = {
 const sampleTicket = {
   id: 14,
   customer_id: 2,
+  customer_name: 'Aarav',
   order_id: 2001,
   summary: 'Escalated refund request.',
   status: 'open',
   created_at: '2026-12-31T09:36:00Z',
+  origin_conversation_id: null,
+  legacy_context: true,
+  assigned_identity_id: null,
+  assigned_at: null,
+  assigned_to_me: false,
 };
 
 async function loadPage({ script, htmlFile, caseId, responder, storage }) {
@@ -574,7 +580,7 @@ test('admin staff attaches CSRF on decisions and clears stale staff controls on 
         refundsGetCalls += 1;
         return jsonResponse([sampleRefund]);
       }
-      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+      if (call.url.startsWith('/api/admin/support/tickets') && call.method === 'GET') {
         return jsonResponse([sampleTicket]);
       }
       if (call.url === '/api/admin/refunds/41' && call.method === 'POST') {
@@ -637,7 +643,7 @@ test('admin in-flight logout ignores late list responses and clears private data
     responder: (call) => {
       if (call.url === '/api/auth/me') return jsonResponse(staffMe);
       if (call.url === '/api/admin/refunds') return pendingRefunds.promise;
-      if (call.url === '/api/admin/tickets') return jsonResponse([sampleTicket]);
+      if (call.url.startsWith('/api/admin/support/tickets')) return jsonResponse([sampleTicket]);
       if (call.url === '/api/auth/logout') {
         assert.equal(call.headers['X-CSRF-Token'], 'csrf-staff-9-token');
         return jsonResponse({ ok: true });
@@ -729,7 +735,7 @@ test('chat 403 CSRF error on SSE preserves draft without auto-retry and admin 40
         refundsGets += 1;
         return jsonResponse([sampleRefund]);
       }
-      if (call.url === '/api/admin/tickets' && call.method === 'GET') {
+      if (call.url.startsWith('/api/admin/support/tickets') && call.method === 'GET') {
         return jsonResponse([sampleTicket]);
       }
       if (call.url === '/api/admin/refunds/41' && call.method === 'POST') {

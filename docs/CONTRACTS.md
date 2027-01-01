@@ -267,3 +267,61 @@ cached accounts. Explicit local demo retains its existing bypass. Reads use
   the added table but cannot record new events. Roll code back before any downgrade
   to 0004; it drops tracking events only, preserving all requests and their current
   statuses. After an old-code interval, gaps in event history cannot be recovered.
+
+## Support inbox (QB-004)
+
+Additive staff and customer-reply interfaces; existing chat, guided-refund, admin
+and tracking contracts remain valid. Unsafe routes use session CSRF protection in
+hosted mode; explicit local demo retains its existing bypass. All responses use
+`Cache-Control: no-store` and make no LLM calls except the explicit summary endpoint.
+
+- Customer replies: `POST /api/requests/ticket/{ticket_id}/replies` accepts
+  `{body: string}` (1–4000 non-blank chars, extra keys rejected) for the signed-in
+  customer's own ticket and returns the public reply. `GET /api/requests/{kind}/{id}`
+  now includes `replies: [{id, author_type, body, created_at}]` for tickets; only
+  `visibility='public'` rows are selected and private notes, visibility, author
+  identity IDs and private-note fields are never serialized. Missing/other-customer
+  tickets return 404.
+- Staff routes (live DB staff identity or local demo; all routes require staff):
+  - `GET /api/admin/support/tickets?status=open|closed|all&assignment=all|unassigned|mine&order_id=&customer_id=`
+    returns `StaffTicketSummary[]`: ticket fields plus `customer_name`,
+    `origin_conversation_id`, `legacy_context`, `assigned_identity_id`,
+    `assigned_at` and `assigned_to_me`. Defaults are `status=open`,
+    `assignment=all`.
+  - `GET /api/admin/support/tickets/{id}` returns the summary plus `order` (owned
+    order context with items when linked), `conversation_messages` (only
+    `customer_id == ticket.customer_id` rows from the linked conversation) and
+    `thread` (public replies and private notes, oldest first).
+  - `POST /api/admin/support/tickets/{id}/claim` atomically assigns an unassigned
+    ticket to the caller using a row lock on PostgreSQL. A lost race returns 409
+    with the winner's identity; `assigned_at` marks occupancy, including local demo
+    staff whose identity ID is null.
+  - `POST /api/admin/support/tickets/{id}/assign` accepts `{identity_id: int}` and
+    requires an existing staff identity; non-staff IDs are rejected. Reassignment
+    is explicit and locked.
+  - `POST /api/admin/support/tickets/{id}/replies` and `/notes` accept
+    `{body: string}` (1–4000 non-blank chars, extra keys rejected) and return a
+    `Result`. Public replies are visible in customer detail; private notes are
+    staff-only and the database check constraint forbids private customer messages.
+  - `POST /api/admin/support/tickets/{id}/resolve` closes an open ticket and writes
+    a `closed` request event; already-resolved returns 409.
+    `POST /api/admin/support/tickets/{id}/reopen` opens a closed ticket and writes a
+    `reopened` request event; already-open returns 409.
+  - `POST /api/admin/support/tickets/{id}/summary` returns
+    `{summary, generated: true, label: "AI-generated summary"}`. It is on-demand,
+    read-only, staff-only, uses a bounded transcript/public-thread prompt (private
+    notes excluded) and hosted LLM with no tools; provider/configuration failure
+    returns 503 without changing ticket state or blocking inbox reads/actions.
+- Staff replies/notes live in `ticket_messages`, never in agent `messages`; they do
+  not authorize refunds, alter orders or become customer confirmation. Handoffs
+  link to the server-verified conversation and originating message only after
+  checking customer ownership; legacy rows remain null and are labeled
+  `legacy_context: true`. Conversation reads always filter by ticket customer ID,
+  so colliding conversation IDs cannot cross customers.
+- Migration `0006_support_inbox` adds ticket origin/assignment columns (origin
+  message FK `ON DELETE SET NULL`), `ticket_messages`, and extends the request-event
+  check constraint for `reopened`. Existing tickets keep null linkage and are never
+  backfilled. Downgrade drops the inbox columns/table (replies, notes, assignments
+  and linkage are not recoverable) and removes `reopened` events so 0005's check
+  constraint accepts existing rows; tickets and statuses are preserved. Roll old
+  code back before downgrading.
