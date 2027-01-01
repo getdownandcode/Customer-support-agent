@@ -141,7 +141,7 @@ test('committed chat/handoff actions link to requests including after history re
   assert.equal(requestHref(action.requests[0].kind, action.requests[0].id), '#requests/ticket/5');
   assert.deepEqual(actionView({ tool: 'cancel_order', result: { ok: true, data: { refund_id: 4 } } }).requests,
     [{ kind: 'refund', id: 4 }]);
-  assert.match(html, /Refunds are simulated records, not confirmed bank payments/);
+  assert.match(html, /Refund records are simulated, not bank payments/);
   assert.match(html, /<label for="requests-kind">/);
 });
 

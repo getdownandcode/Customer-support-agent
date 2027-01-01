@@ -135,23 +135,23 @@
         <div class="requests-header">
           <div>
             <h2 id="requests-title" tabindex="-1">Refunds &amp; support tickets</h2>
-            <p class="muted">Track refunds and escalated issues. Refunds are simulated records, not confirmed bank payments.</p>
+            <p class="muted">Refund records are simulated, not bank payments.</p>
           </div>
-          <button id="requests-refresh" class="button button--quiet" type="button" disabled>Refresh</button>
-        </div>
-        <div class="request-filters">
-          <label for="requests-kind">Request type
-            <select id="requests-kind" disabled>
-              <option value="">All types</option><option value="refund">Refunds</option><option value="ticket">Support tickets</option>
-            </select>
-          </label>
-          <label for="requests-filter-status">Status
-            <select id="requests-filter-status" disabled>
-              <option value="">All statuses</option><option value="pending">Pending review</option>
-              <option value="approved">Approved</option><option value="rejected">Rejected</option>
-              <option value="open">Open</option><option value="closed">Resolved</option>
-            </select>
-          </label>
+          <div class="request-filters" aria-label="Request filters">
+            <label for="requests-kind"><span class="sr-only">Request type</span>
+              <select id="requests-kind" disabled>
+                <option value="">All types</option><option value="refund">Refunds</option><option value="ticket">Support tickets</option>
+              </select>
+            </label>
+            <label for="requests-filter-status"><span class="sr-only">Status</span>
+              <select id="requests-filter-status" disabled>
+                <option value="">All statuses</option><option value="pending">Pending review</option>
+                <option value="approved">Approved</option><option value="rejected">Rejected</option>
+                <option value="open">Open</option><option value="closed">Resolved</option>
+              </select>
+            </label>
+            <button id="requests-refresh" class="button button--quiet" type="button" disabled>Refresh</button>
+          </div>
         </div>
         <p id="requests-status" class="status-line" role="status" aria-live="polite">Sign in to see your requests.</p>
         <p id="requests-error" class="feedback feedback--error" role="alert" hidden></p>
