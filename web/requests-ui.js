@@ -87,7 +87,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     }));
     if (!items.length) list.appendChild(node('p', filterKind.value || filterStatus.value ?
       'No requests match these filters.' :
-      'No requests yet. Request a refund from an order or ask support for help.', {}, 'placeholder'));
+      'No requests yet. Use chat or request a refund.', {}, 'placeholder'));
     more.hidden = Boolean(selected) || !cursor;
   }
 
