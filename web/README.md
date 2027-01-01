@@ -36,3 +36,25 @@ The test suite covers:
 - SSE streaming parser and client (`chunked UTF-8`, `CRLF`, multiline `data:`, keep-alive comments, duplicate/missing terminal events, `error` events, `retry_after`, reader cleanup).
 - Safe DOM Markdown rendering (numbered/bullet/nested lists, bold/italic/inline/fenced code, headings, safe `http`/`https` links only, XSS/raw HTML kept literal).
 - Chat and admin controller flows (history load, blocked storage, duplicate submits, live progress status, ambiguous disconnect history recovery with zero auto-resubmit, draft preservation, order refresh after actions, admin approve/reject/stale/failed-refresh recovery).
+
+
+## Guided refunds (QB-002)
+
+Each order has a Request a refund button. `refund-ui.js` opens a keyboard-trapped
+modal with order selection, complaint radios and relevant full-line checkboxes.
+Only the server calculates eligibility, amounts and review status. Preview and
+close create no refund/ticket; the separate confirmation button submits the exact
+proposal. The preview clears when order, complaint or items change.
+
+Proposal tokens stay in memory. Double-clicks are blocked. Lost/malformed responses
+show an uncertain outcome and Retry confirmation reuses the same token, including
+after closing/reopening the dialog. Editing is blocked until that request resolves.
+Expired/stale proposals offer a fresh eligibility check. Sign-out/session expiry
+clears the dialog and ignores late responses. Committed results survive refresh
+failure; orders refresh after refund and handoff results. Request tracking is QB-003.
+
+`tests/refunds.test.mjs` covers contracts/CSRF, approved/pending/cold/handoff/refusal
+states, no-write dismissal, selection invalidation, duplicate clicks, lost-response
+retry, auth/stale/expiry recovery, keyboard focus, literal XSS, and refresh failure.
+These are DOM mocks; live browser/mobile screenshots and hosted identity smoke tests
+still require the configured deployment.

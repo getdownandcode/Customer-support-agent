@@ -9,6 +9,7 @@ import {
 } from './core.js';
 import { createEl, replaceChildren } from './dom.js';
 import { renderMarkdown } from './markdown.js';
+import { createRefundUi } from './refund-ui.js';
 import {
   accountDisplayName,
   authErrorCopy,
@@ -67,6 +68,13 @@ let knownMessages = [];
 let orders = [];
 let ordersRequest = 0;
 let composerEnabled = false;
+
+const refundUi = createRefundUi(document, {
+  api,
+  getOrders: () => orders,
+  onCommitted: () => loadOrders({ refreshing: true }),
+  onSessionExpired: handleSessionExpired,
+});
 
 function autoGrowInput() {
   if (!chatInput.style || typeof chatInput.scrollHeight !== 'number') return;
@@ -236,6 +244,7 @@ function setOrdersPlaceholder(message, subtitle = '') {
 
 function clearPrivateData({ preserveDraft = false } = {}) {
   authEpoch += 1;
+  refundUi.clear();
   historyRequest += 1;
   ordersRequest += 1;
   historyReady = false;
@@ -633,6 +642,12 @@ function renderOrder(order) {
     card.appendChild(createEl(document, 'p', { className: 'muted', text: 'No items listed for this order.' }));
   }
 
+  const refundButton = createEl(document, 'button', {
+    className: 'button button--quiet order-refund', text: 'Request a refund',
+    attrs: { type: 'button', 'aria-label': `Request a refund for order ${order.id}` },
+  });
+  refundButton.addEventListener('click', () => refundUi.open(order.id, refundButton));
+  card.appendChild(refundButton);
   return card;
 }
 
@@ -666,6 +681,7 @@ async function loadOrders({ refreshing = false } = {}) {
     orders = fresh;
     renderOrders();
     ordersStatus.textContent = refreshing && fresh.length ? 'Orders updated.' : '';
+    return true;
   } catch (error) {
     if (requestId !== ordersRequest || epoch !== authEpoch) return;
     if (error instanceof ApiError && error.status === 401) {
@@ -677,6 +693,7 @@ async function loadOrders({ refreshing = false } = {}) {
       error instanceof ApiError && error.status === 403 ? authErrorCopy(error) : errorText(error);
     ordersError.hidden = false;
     ordersStatus.textContent = '';
+    return false;
   } finally {
     if (requestId === ordersRequest && epoch === authEpoch) {
       ordersRefresh.disabled = !currentAuth;

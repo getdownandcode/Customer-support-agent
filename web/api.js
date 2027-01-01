@@ -127,6 +127,53 @@ export function parseResult(value) {
   };
 }
 
+const REFUND_REASONS = new Set(['missing', 'wrong', 'damaged', 'cold', 'late', 'not_arrived']);
+
+export function parseRefundPreview(value) {
+  const data = requireObject(value);
+  const outcome = requireOneOf(data.outcome, new Set(['eligible', 'handoff', 'ineligible']));
+  const amount = data.amount === null ? null : requireInteger(data.amount, { min: 1 });
+  const status = data.refund_status === null ? null :
+    requireOneOf(data.refund_status, new Set(['approved', 'pending']));
+  let proposal = null;
+  if (data.proposal !== null) {
+    const raw = requireObject(data.proposal);
+    const token = requireString(raw.token);
+    const expires = requireString(raw.expires_at);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token) || !Number.isFinite(Date.parse(expires))) {
+      throw malformed();
+    }
+    proposal = { token, expires_at: expires };
+  }
+  if ((outcome === 'ineligible') !== (proposal === null) ||
+      (outcome === 'eligible' ? amount === null || status === null : amount !== null || status !== null)) {
+    throw malformed();
+  }
+  return {
+    order_id: requireInteger(data.order_id, { min: 1 }),
+    reason: requireOneOf(data.reason, REFUND_REASONS),
+    item_ids: requireArray(data.item_ids).map((id) => requireInteger(id, { min: 1 })),
+    outcome, amount, refund_status: status, proposal,
+    message: requireString(data.message),
+  };
+}
+
+export function parseRefundConfirm(value) {
+  const data = requireObject(value);
+  if (data.proposal_status !== 'consumed') throw malformed();
+  const result = parseResult(data.result);
+  requireInteger(result.data.order_id, { min: 1 });
+  if (result.ok) {
+    requireInteger(result.data.refund_id, { min: 1 });
+    requireInteger(result.data.amount, { min: 1 });
+    requireOneOf(result.data.refund_status, new Set(['approved', 'pending']));
+  } else {
+    if (result.data.handoff !== true) throw malformed();
+    requireInteger(result.data.ticket_id, { min: 1 });
+  }
+  return { proposal_status: 'consumed', replayed: requireBoolean(data.replayed), result };
+}
+
 export function parseChatResponse(value, options) {
   const response = requireObject(value, options);
   return {
@@ -620,6 +667,25 @@ export function createApi(fetchImpl, baseUrl = '') {
 
     async listOrders() {
       return parseOrderList(await json('/api/orders'));
+    },
+
+    async previewRefund({ order_id, reason, item_ids }) {
+      return parseRefundPreview(await json('/api/refunds/preview', {
+        method: 'POST', cache: 'no-store', body: { order_id, reason, item_ids },
+      }));
+    },
+
+    async confirmRefund(proposalToken) {
+      const data = await json('/api/refunds/confirm', {
+        method: 'POST', cache: 'no-store', body: { proposal_token: proposalToken },
+      });
+      try {
+        return parseRefundConfirm(data);
+      } catch (cause) {
+        throw new ApiError('The server sent an unexpected response.', {
+          status: 200, ambiguous: true, cause,
+        });
+      }
     },
 
     async getHistory(conversationId) {
