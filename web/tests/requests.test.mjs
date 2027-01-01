@@ -17,14 +17,14 @@ const refundDetail = { ...refund, legacy_history: false, events: [
   { id: 2, kind: 'reviewed', status: 'approved', customer_message: 'Team review completed.', created_at: '2027-01-01T02:00:00Z' },
 ], status: 'approved' };
 
-function setup(api = {}) {
+function setup(api = {}, options = {}) {
   const document = createFakeDocument(html);
   let expired = 0;
   const ui = createRequestsUi(document, { api: {
     async listRequests() { return { items: [refund, ticket], next_cursor: null }; },
     async getRequest() { return refundDetail; },
     ...api,
-  }, onSessionExpired: () => { expired += 1; ui.clear(); } });
+  }, onSessionExpired: () => { expired += 1; ui.clear(); }, ...options });
   return { document, ui, get expired() { return expired; }, el: (id) => document.getElementById(id) };
 }
 
@@ -143,4 +143,52 @@ test('committed chat/handoff actions link to requests including after history re
     [{ kind: 'refund', id: 4 }]);
   assert.match(html, /Refunds are simulated records, not confirmed bank payments/);
   assert.match(html, /<label for="requests-kind">/);
+});
+
+
+test('filtering from details updates the route so the same request can reopen', async () => {
+  let hash = '#requests/refund/4';
+  const page = setup({}, { onNavigate(next) { hash = next; } });
+  await page.ui.start(hash);
+  page.el('requests-kind').value = 'refund';
+  await page.el('requests-kind').dispatchEvent({ type: 'change' });
+  assert.equal(hash, '#requests');
+  assert.equal(page.el('request-detail').hidden, true);
+  const sameRequest = requestHref('refund', 4);
+  assert.notEqual(sameRequest, hash);
+  hash = sameRequest;
+  await page.ui.navigate(hash);
+  assert.equal(page.el('request-detail').hidden, false);
+  assert.match(page.el('request-detail').textContent, /Refund #4/);
+});
+
+test('slow initial list cannot override newer routes or a new account lifecycle', async () => {
+  const delayed = createDeferred();
+  const detailCalls = [];
+  let calls = 0;
+  const page = setup({
+    async listRequests() {
+      calls += 1;
+      return calls === 1 ? delayed.promise : { items: [], next_cursor: null };
+    },
+    async getRequest(kind, id) { detailCalls.push(id); return { ...refundDetail, id }; },
+  });
+  const initial = page.ui.start('#requests/refund/1');
+  await page.ui.navigate('#requests/refund/2');
+  delayed.resolve({ items: [refund], next_cursor: null });
+  await initial;
+  assert.deepEqual(detailCalls, [2]);
+  assert.match(page.el('request-detail').textContent, /Refund #2/);
+
+  const oldList = createDeferred();
+  const isolated = setup({ async listRequests() {
+    return oldList.promise;
+  }, async getRequest(kind, id) { detailCalls.push(id); return { ...refundDetail, id }; } });
+  const oldStart = isolated.ui.start('#requests/refund/3');
+  isolated.ui.clear();
+  const newStart = isolated.ui.start('#requests');
+  oldList.resolve({ items: [], next_cursor: null });
+  await Promise.all([oldStart, newStart]);
+  assert.deepEqual(detailCalls, [2]);
+  assert.equal(isolated.el('request-detail').hidden, true);
 });

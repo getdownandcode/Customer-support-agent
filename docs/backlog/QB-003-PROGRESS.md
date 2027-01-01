@@ -1,9 +1,9 @@
 # QB-003 delivery and validation
 
-The owner requested one focused PR containing all of QB-003, followed by review,
-passing CI, a merge to main and a Vercel Production release. This overrides the
-backlog's proposed two-PR split. The branch starts from the reviewed QB-001/QB-002
-release in PR #23; no feature branch is deployed to Production.
+QB-003 is delivered in one focused PR, overriding the backlog's proposed two-PR
+split. The PR is for owner inspection; merge to main and Vercel Production release
+are on hold pending the owner's go-ahead. The branch starts from the reviewed
+QB-001/QB-002 release in PR #23; no feature branch is deployed to Production.
 
 ## Delivered
 
@@ -44,10 +44,20 @@ creation time without invented review/closure events.
   Screenshots are local artifacts under `output/playwright/`, excluded from the PR.
   A pre-existing missing favicon produced the only browser console error.
 
+## Review
+
+Separate Standards and Spec review passes checked the full implementation against
+main and the ticket. Findings corrected before handoff: extreme timestamp cursors
+now return 422, filtering from a detail updates the URL before returning to the
+list, and delayed initial loading cannot replace a newer route or account lifecycle.
+Regression tests cover each case. Final review/check results are recorded on the PR.
+
 ## Release
 
-Code review, final GitHub checks, merge SHA, hosted migration/readiness and live
-read-only smoke results are recorded on the ticket's single release PR. Apply
+Code review and final GitHub checks are recorded on the ticket's single PR.
+Merge and Production deployment have not been performed. After the owner gives
+the go-ahead, record the merge SHA, hosted migration/readiness and live read-only
+smoke results on that same PR. Apply
 0005 before release; hosted builds/cold starts never migrate or reset data.
 Do not create requests or review real customer records merely to smoke-test
 Production. Mutating scenarios use isolated/disposable test data.

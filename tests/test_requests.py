@@ -281,3 +281,12 @@ def test_migration_0005_preserves_legacy_data_and_can_rollback(session, engine):
             == "Preserve legacy ticket"
         )
         command.upgrade(cfg, "head")
+
+
+@pytest.mark.parametrize("timestamp", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+def test_cursor_timestamp_overflow_returns_validation_error(client, timestamp):
+    payload = [1, timestamp, "ticket", 1, None, None]
+    cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    response = client.get("/api/requests", params={"cursor": cursor})
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Invalid request cursor. Refresh the list."}

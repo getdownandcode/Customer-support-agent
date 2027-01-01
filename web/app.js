@@ -70,7 +70,10 @@ let orders = [];
 let ordersRequest = 0;
 let composerEnabled = false;
 
-const requestsUi = createRequestsUi(document, { api, onSessionExpired: handleSessionExpired });
+const requestsUi = createRequestsUi(document, {
+  api, onSessionExpired: handleSessionExpired,
+  onNavigate: (hash) => { window.location.hash = hash; },
+});
 
 const refundUi = createRefundUi(document, {
   api,

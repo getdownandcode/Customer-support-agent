@@ -41,7 +41,7 @@ def _read_cursor(cursor: str, kind: str | None, status: str | None) -> tuple[dat
         if created_at.utcoffset() is None:
             raise ValueError
         return created_at.astimezone(UTC), request_kind, request_id
-    except (ValueError, TypeError, UnicodeError):
+    except (ValueError, TypeError, UnicodeError, OverflowError):
         raise InvalidCursorError("Invalid request cursor. Refresh the list.") from None
 
 

@@ -7,7 +7,7 @@ const statusLabel = (status) => status === 'closed' ? 'Resolved' :
   status === 'open' ? 'Open' : refundStatusLabel(status);
 const title = (request) => `${request.kind === 'refund' ? 'Refund' : 'Ticket'} #${request.id}`;
 
-export function createRequestsUi(doc, { api, onSessionExpired }) {
+export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () => {} }) {
   const root = doc.getElementById('requests');
   const node = (tag, text, attrs = {}, className = '') => createEl(doc, tag, { text, attrs, className });
   const heading = doc.getElementById('requests-title');
@@ -24,6 +24,7 @@ export function createRequestsUi(doc, { api, onSessionExpired }) {
   let active = false;
   let listEpoch = 0;
   let detailEpoch = 0;
+  let navigationEpoch = 0;
   let cursor = null;
   let selected = null;
   let failed = null;
@@ -161,6 +162,7 @@ export function createRequestsUi(doc, { api, onSessionExpired }) {
   }
 
   function showList({ focus = false } = {}) {
+    navigationEpoch += 1;
     detailEpoch += 1;
     selected = null;
     clearError();
@@ -174,6 +176,7 @@ export function createRequestsUi(doc, { api, onSessionExpired }) {
   }
 
   function navigate(hash, { focus = true } = {}) {
+    navigationEpoch += 1;
     const match = /^#requests\/(refund|ticket)\/([1-9]\d*)$/.exec(hash || '');
     if (match) return open(match[1], Number(match[2]), { focus });
     if (hash === '#requests') showList({ focus });
@@ -187,17 +190,19 @@ export function createRequestsUi(doc, { api, onSessionExpired }) {
   retry.addEventListener('click', () => { if (failed) void failed(); });
   back.addEventListener('click', () => { showList({ focus: true }); });
   for (const control of [filterKind, filterStatus]) control.addEventListener('change', () => {
+    onNavigate('#requests');
     showList();
     void load();
   });
 
   return {
     async start(hash) {
+      const initialNavigation = ++navigationEpoch;
       active = true;
       filterKind.disabled = false;
       filterStatus.disabled = false;
       await load();
-      if (active) await navigate(hash, { focus: false });
+      if (active && initialNavigation === navigationEpoch) await navigate(hash, { focus: false });
     },
     navigate,
     async refresh() {
@@ -207,6 +212,7 @@ export function createRequestsUi(doc, { api, onSessionExpired }) {
       if (active && selected && selected === previous) await open(selected.kind, selected.id, { focus: false });
     },
     clear() {
+      navigationEpoch += 1;
       active = false;
       listEpoch += 1;
       detailEpoch += 1;
