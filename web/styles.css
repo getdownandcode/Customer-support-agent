@@ -970,7 +970,7 @@ h3 {
   overflow-wrap: break-word;
 }
 
-.chat-surface > .feedback {
+.chat-content > .feedback {
   margin: var(--space-4) var(--space-4) 0;
 }
 
@@ -1313,20 +1313,26 @@ a.button {
     overflow: hidden;
   }
 
-  .chat-log {
+  .chat-content {
     flex: 1;
     min-height: 0;
-    max-height: none;
     overflow-y: auto;
+  }
+
+  .chat-log {
+    min-height: 0;
+    overflow: visible;
     padding: var(--space-8) var(--space-8) var(--space-4);
   }
 
   .samples {
+    flex-shrink: 0;
     padding: var(--space-4) var(--space-8);
   }
 
   .composer-dock {
     position: static;
+    flex-shrink: 0;
     padding: var(--space-4) var(--space-8);
   }
 

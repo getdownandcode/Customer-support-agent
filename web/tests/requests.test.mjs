@@ -331,3 +331,19 @@ test('current-session 401 clears cached requests even after Back supersedes deta
   assert.equal(page.expired, 1);
   assert.equal(page.el('requests-list').textContent, '');
 });
+
+
+test('incompatible status is cleared when changing request type', async () => {
+  const calls = [];
+  const page = setup({ async listRequests(options) {
+    calls.push(options);
+    return { items: [], next_cursor: null };
+  } });
+  await page.ui.start();
+  page.el('requests-filter-status').value = 'open';
+  page.el('requests-kind').value = 'refund';
+  await page.el('requests-kind').dispatchEvent({ type: 'change' });
+  await waitFor(() => calls.length === 2);
+  assert.equal(page.el('requests-filter-status').value, '');
+  assert.deepEqual(calls[1], { cursor: null, kind: 'refund', status: null });
+});

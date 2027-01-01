@@ -85,7 +85,9 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       card.appendChild(link);
       return card;
     }));
-    if (!items.length) list.appendChild(node('p', 'No requests match these filters.', {}, 'placeholder'));
+    if (!items.length) list.appendChild(node('p', filterKind.value || filterStatus.value ?
+      'No requests match these filters.' :
+      'No requests yet. Request a refund from an order or ask support for help.', {}, 'placeholder'));
     more.hidden = Boolean(selected) || !cursor;
   }
 
@@ -221,7 +223,16 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     if (failure) void failure.retry();
   });
   back.addEventListener('click', () => { showList({ focus: true }); });
+  function syncStatusOptions() {
+    const allowed = filterKind.value === 'refund' ? ['', 'pending', 'approved', 'rejected'] :
+      filterKind.value === 'ticket' ? ['', 'open', 'closed'] : null;
+    if (allowed && !allowed.includes(filterStatus.value)) filterStatus.value = '';
+    for (const option of filterStatus.querySelectorAll('option')) {
+      option.disabled = Boolean(allowed && !allowed.includes(option.value));
+    }
+  }
   for (const control of [filterKind, filterStatus]) control.addEventListener('change', () => {
+    syncStatusOptions();
     filterNavigation = true;
     onNavigate('#requests');
     showList();
@@ -269,6 +280,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       refresh.disabled = true;
       filterKind.value = '';
       filterStatus.value = '';
+      syncStatusOptions();
       filterKind.disabled = true;
       filterStatus.disabled = true;
       message.textContent = 'Sign in to see your requests.';

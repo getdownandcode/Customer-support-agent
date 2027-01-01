@@ -39,6 +39,7 @@ const authUi = createAuthUi(document, {
 });
 
 const chatLog = document.getElementById('chat-log');
+const chatContent = document.getElementById('chat-content');
 const chatEmpty = document.getElementById('chat-empty');
 const chatForm = document.getElementById('chat-form');
 const chatInput = document.getElementById('chat-input');
@@ -110,10 +111,10 @@ function errorText(error) {
 
 function scrollChatToEnd() {
   const behavior = preferences?.matches ? 'auto' : 'smooth';
-  if (typeof chatLog.scrollTo === 'function') {
-    chatLog.scrollTo({ top: chatLog.scrollHeight, behavior });
+  if (typeof chatContent.scrollTo === 'function') {
+    chatContent.scrollTo({ top: chatContent.scrollHeight, behavior });
   } else {
-    chatLog.scrollTop = chatLog.scrollHeight;
+    chatContent.scrollTop = chatContent.scrollHeight;
   }
 }
 
@@ -679,7 +680,7 @@ function renderOrder(order) {
 function renderOrders() {
   if (orders.length === 0) {
     replaceChildren(document, ordersList, [
-      createEl(document, 'p', { className: 'placeholder', text: 'No orders to show yet.' }),
+      createEl(document, 'p', { className: 'placeholder', text: 'No orders on this account yet. You can still ask about QuickBite policies.' }),
     ]);
     return;
   }
