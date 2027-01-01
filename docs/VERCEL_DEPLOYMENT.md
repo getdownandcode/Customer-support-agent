@@ -137,7 +137,7 @@ The deploying agent should:
    3.12 and Fluid compute enabled. The entrypoint is `app/main.py` / `app.main:app`.
 4. Add the environment settings above to Preview and Production with their
    respective database URLs. Finish preparation/checks for the intended database.
-5. Merge every stack layer through review, CI and manual Owner approval while Git
+5. Merge the complete combined PR through review and passing CI while Git
    stays disconnected. After the final merge, record the final `main` SHA, rerun
    preparation from that revision, then connect Git with Production branch `main`.
    Only that complete reviewed revision may deploy to Production. Do not deploy a

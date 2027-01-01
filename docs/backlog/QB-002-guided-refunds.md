@@ -1,6 +1,6 @@
 # QB-002: Guided refund requests
 
-Status: Implemented; combined release PR awaiting merge · Priority: P1 · Dependencies: QB-001
+Status: Implemented in combined release PR #23 · Priority: P1 · Dependencies: QB-001
 
 **Goal:** Request a refund through clear order/item/issue cards without composing chat.
 

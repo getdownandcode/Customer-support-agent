@@ -1,9 +1,9 @@
 # QB-001 progress
 
-Status: **Parts 1–3 are implemented in the unmerged PR stack (#17 → #18 → #19).**
-No feature PR has been merged or deployed. External OIDC provider setup, hosted
-environment variables, owner approval gates and sequential merges remain with the
-repository owner.
+Status: **Parts 1–3 are implemented.** Part 1 landed through PR #17; the
+remaining backend/UI changes are delivered with the combined PR #23. See that PR
+for merge status. External OIDC setup, hosted environment variables and Production
+setup remain with the repository owner; no Production deployment is recorded.
 
 ## Stacked deliveries
 
@@ -48,7 +48,7 @@ repository owner.
 
 ## Remaining before Production release
 
-- Owner approval and sequential merge of PRs #13 → #14 → #16 → #17 → #18 → #19.
+- Merge the remaining combined release PR after review and passing CI.
 - Provision a hosted OIDC provider and set `PUBLIC_BASE_URL`, `OIDC_ISSUER`,
   `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET` in Vercel (keep `LOCAL_DEMO_MODE`
   unset on Vercel; `DEMO_ACCESS_PASSWORD` is deprecated).
@@ -64,4 +64,5 @@ repository owner.
 The remaining customer login backend/UI work from PRs #18–#19, guided refunds
 from #20–#21 and release fixes from #22 are consolidated into one PR against main.
 The component PRs retain their review history and are superseded by that combined
-PR. One final Owner approval applies to the complete reviewed release revision.
+PR. Review and passing CI apply to the complete release revision; the owner
+removed the separate manual approval gate.

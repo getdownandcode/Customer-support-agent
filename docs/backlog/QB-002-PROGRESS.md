@@ -4,7 +4,8 @@ Implemented and reviewed in component PRs [#20](https://github.com/getdownandcod
 and [#21](https://github.com/getdownandcode/Customer-support-agent/pull/21), following
 QB-001. The remaining work from PRs #18–#22 is consolidated into one combined PR
 targeting main. Those component PRs remain review history and are superseded by
-the combined delivery, which needs one final Owner approval and squash merge.
+the combined delivery, which needs passing CI, recorded review and a squash merge.
+The owner removed the separate manual Owner approval gate.
 
 ## Delivered
 
