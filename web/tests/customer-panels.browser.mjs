@@ -93,6 +93,71 @@ test('uncertain reply waits for a read-only refresh and does not double post',as
     assert.equal(await p.getByLabel('Reply to support').inputValue(),'');assert.equal(await p.evaluate(()=>state.sends),1);
   } finally {await p.close();}
 });
+test('a committed uncertain reply is reconciled after same-customer session renewal',async()=>{
+  const p=await setup('#requests/ticket/5');try{
+    const input=p.getByLabel('Reply to support'), send=p.getByRole('button',{name:'Send reply'});
+    await input.fill('Committed before the connection failed');await p.evaluate(()=>window.uncertain=true);
+    await send.click();await p.getByText('Delivery could not be confirmed.',{exact:false}).waitFor();
+    assert.equal(await send.isDisabled(),true);
+    await p.evaluate(()=>window.changeAccount(null));await input.waitFor({state:'hidden'});
+    await p.evaluate(()=>window.changeAccount(1));
+    await p.getByRole('list',{name:'Ticket replies'}).getByText('Committed before the connection failed',{exact:true}).waitFor();
+    assert.equal(await input.inputValue(),'');assert.equal(await p.evaluate(()=>state.sends),1);
+    await p.locator('.request-reply').evaluate(form=>form.requestSubmit());
+    assert.equal(await p.evaluate(()=>state.sends),1);
+    await input.fill('Private next draft');await send.click();
+    await p.getByText('Delivery could not be confirmed.',{exact:false}).waitFor();
+    await p.evaluate(()=>window.changeAccount(2));
+    await p.waitForFunction(()=>document.querySelector('#request-detail textarea')?.value==='');
+    assert.equal(await send.isDisabled(),false);
+  } finally {await p.close();}
+});
+test('in-flight reply remains locked through same-customer session renewal',async()=>{
+  const p=await setup('#requests/ticket/5');try{
+    const input=p.getByLabel('Reply to support'), send=p.getByRole('button',{name:'Send reply'});
+    await input.fill('Pending reply');await p.evaluate(()=>window.delayReply=true);await send.click();
+    await p.waitForFunction(()=>Boolean(window.releaseReply));
+    await p.evaluate(()=>window.changeAccount(null));await input.waitFor({state:'hidden'});
+    await p.evaluate(()=>window.changeAccount(1));await input.waitFor();
+    assert.equal(await send.isDisabled(),true);
+    await p.locator('.request-reply').evaluate(form=>form.requestSubmit());
+    assert.equal(await p.evaluate(()=>state.sends),1);
+    await p.evaluate(()=>window.releaseReply());
+    await p.getByRole('list',{name:'Ticket replies'}).getByText('Pending reply',{exact:true}).waitFor();
+    assert.equal(await input.inputValue(),'');assert.equal(await send.isDisabled(),false);
+    assert.equal(await p.evaluate(()=>state.sends),1);
+  } finally {await p.close();}
+});
+test('a pre-commit snapshot on renewal cannot unlock an uncertain reply',async()=>{
+  const p=await setup('#requests/ticket/5');try{
+    const input=p.getByLabel('Reply to support'), send=p.getByRole('button',{name:'Send reply'});
+    await input.fill('Reply with delayed acknowledgement');
+    await p.evaluate(()=>{
+      window.delayReply=true;window.uncertain=true;
+      const post=api.replyToTicket;
+      api.replyToTicket=async(...args)=>{try{return await post(...args);}finally{window.replyFinished=true;}};
+    });
+    await send.click();await p.waitForFunction(()=>Boolean(window.releaseReply));
+    await p.evaluate(()=>window.changeAccount(null));await input.waitFor({state:'hidden'});
+    await p.evaluate(()=>{
+      const get=api.getRequest;
+      api.getRequest=async(...args)=>{
+        const snapshot=await get(...args);
+        if(!window.releaseSnapshot) await new Promise(resolve=>window.releaseSnapshot=resolve);
+        return snapshot;
+      };
+      window.changeAccount(1);
+    });
+    await p.waitForFunction(()=>Boolean(window.releaseSnapshot));
+    await p.evaluate(()=>window.releaseReply());await p.waitForFunction(()=>window.replyFinished);
+    await p.evaluate(()=>window.releaseSnapshot());await input.waitFor();
+    assert.equal(await send.isDisabled(),true);
+    await p.getByText('Delivery could not be confirmed.',{exact:false}).waitFor();
+    await p.locator('#requests-refresh').click();
+    await p.getByRole('list',{name:'Ticket replies'}).getByText('Reply with delayed acknowledgement',{exact:true}).waitFor();
+    assert.equal(await input.inputValue(),'');assert.equal(await p.evaluate(()=>state.sends),1);
+  } finally {await p.close();}
+});
 test('updates support pagination, explicit read receipt, and same-fragment detail reload without re-posting',async()=>{
   const p=await setup('#requests/ticket/5');try{
     await p.getByRole('button',{name:'Updates: 1'}).click();

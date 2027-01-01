@@ -1,4 +1,6 @@
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -224,3 +226,17 @@ class OpenAICompatibleClient:
         finally:
             if owns_client:
                 client.close()
+
+
+@contextmanager
+def reuse_connections(client: LLMClient) -> Iterator[LLMClient]:
+    """Reuse one pool for an owned agent turn; custom or injected clients keep ownership."""
+    if not isinstance(client, OpenAICompatibleClient) or client._http_client is not None:
+        yield client
+        return
+    with httpx.Client(timeout=client._timeout) as http_client:
+        client._http_client = http_client
+        try:
+            yield client
+        finally:
+            client._http_client = None

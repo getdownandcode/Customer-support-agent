@@ -67,10 +67,10 @@ test('staff reviews a refund, claims, assigns, replies, notes, summarizes and re
     await click('Approve refund #4'); await page.getByText('Refund approved.').waitFor();
     await click('Open ticket #7'); await click('Claim ticket'); await page.getByText('Assigned to you').waitFor();
     await page.getByLabel('Assign to staff ID').fill('2'); await click('Assign');
-    await page.getByLabel('Public reply to customer').fill('visible message'); await page.getByLabel('Private staff note (never shown to customer)').fill('staff note');
+    await page.getByLabel('Public reply to customer').fill('visible message'); await page.getByLabel('Private staff note (staff only)').fill('staff note');
     await click('Generate AI summary'); await page.getByText('The inbox is still usable.').waitFor();
     assert.equal(await page.getByLabel('Public reply to customer').inputValue(),'visible message');
-    assert.equal(await page.getByLabel('Private staff note (never shown to customer)').inputValue(),'staff note');
+    assert.equal(await page.getByLabel('Private staff note (staff only)').inputValue(),'staff note');
     await click('Send public reply'); await page.getByText('Support team (public reply)').waitFor();
     await click('Add private note'); await page.getByText('Private note (staff only)').waitFor();
     await click('Resolve ticket'); await click('Reopen ticket'); await page.getByRole('button',{name:'Resolve ticket'}).waitFor();
@@ -92,7 +92,7 @@ test('staff list pages, filter transitions, and prior-session data clearing on e
     await page.getByRole('button',{name:'Load more tickets'}).click(); await page.getByRole('button',{name:'Open ticket #1',exact:true}).waitFor();
     await page.locator('#ticket-filter-assignment').selectOption('mine');
     await page.getByRole('button',{name:'Open ticket #202'}).click();
-    await page.getByLabel('Private staff note (never shown to customer)').fill('draft not persisted');
+    await page.getByLabel('Private staff note (staff only)').fill('draft not persisted');
     expire = true; await page.getByRole('button',{name:'Refresh lists'}).click(); await page.getByText('Your session has expired',{exact:true}).waitFor();
     assert.equal(await page.locator('#admin-grid,#ticket-detail,textarea').count(),0);
     assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length),0);

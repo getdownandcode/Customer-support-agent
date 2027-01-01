@@ -280,7 +280,10 @@ def test_ingest_splits_every_policy_heading_and_stores_normalized_vectors(sessio
         )
         assert not row.content.startswith("##")
     cold = next(row for row in rows if row.section == "Cold food")
-    assert cold.content == "You get a flat Rs 50."
+    assert (
+        cold.content
+        == "You get a flat Rs 50 for cold food on delivered orders reported within 24 hours."
+    )
 
 
 def test_repeating_ingestion_uses_cache_and_does_not_duplicate(session: Session):
@@ -311,9 +314,7 @@ def test_changed_section_reembeds_only_that_section(session: Session, tmp_path: 
 
     refunds_path = policies / "refunds.md"
     refunds_path.write_text(
-        refunds_path.read_text(encoding="utf-8").replace(
-            "You get a flat Rs 50.", "You get a flat Rs 75 for cold food."
-        ),
+        refunds_path.read_text(encoding="utf-8").replace("Rs 50", "Rs 75"),
         encoding="utf-8",
     )
     count = ingest_policies(policies, session=session, embedder=embedder)
@@ -326,7 +327,10 @@ def test_changed_section_reembeds_only_that_section(session: Session, tmp_path: 
     assert "Rs 75" in sentences[0]
     after = {(row.source, row.section): row for row in _chunk_rows(session)}
     cold = after[("refunds.md", "Cold food")]
-    assert cold.content == "You get a flat Rs 75 for cold food."
+    assert (
+        cold.content
+        == "You get a flat Rs 75 for cold food on delivered orders reported within 24 hours."
+    )
     assert cold.embedding != before[("refunds.md", "Cold food")][2]
     for key, (row_id, content, embedding) in before.items():
         if key == ("refunds.md", "Cold food"):
@@ -423,9 +427,7 @@ def test_bad_embedding_response_rolls_back_replacement(
 
     refunds_path = policies / "refunds.md"
     refunds_path.write_text(
-        refunds_path.read_text(encoding="utf-8").replace(
-            "You get a flat Rs 50.", "You get a flat Rs 75."
-        ),
+        refunds_path.read_text(encoding="utf-8").replace("Rs 50", "Rs 75"),
         encoding="utf-8",
     )
     with pytest.raises(error_type):

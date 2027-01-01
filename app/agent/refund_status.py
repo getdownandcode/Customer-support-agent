@@ -13,7 +13,83 @@ _UNSUPPORTED_PAYOUT = re.compile(
 )
 
 
-def refund_status_reply(reads: list[Result], draft: str | None) -> str | None:
+def _latest_request_pages(reads: list[Result], kind: str) -> list[dict]:
+    """Follow only the newest compatible query's exact cursor chain."""
+    pages = [
+        read.data
+        for read in reads
+        if read.ok and "items" in read.data and read.data["lookup"]["kind"] in (None, kind)
+    ]
+    if not pages:
+        return []
+    chain = [pages[-1]]
+    lookup = pages[-1]["lookup"]
+    cursor = lookup["cursor"]
+    for page in reversed(pages[:-1]):
+        if cursor is None:
+            break
+        earlier = page["lookup"]
+        if (
+            page["next_cursor"] == cursor
+            and earlier["kind"] == lookup["kind"]
+            and earlier["filter_status"] == lookup["filter_status"]
+            and earlier["cursor"] != cursor
+        ):
+            chain.append(page)
+            cursor = earlier["cursor"]
+    return list(reversed(chain))
+
+
+def _current_records(reads: list[Result], kind: str, question: str) -> tuple[list[dict], bool]:
+    pages = _latest_request_pages(reads, kind)
+    ids = {
+        int(value)
+        for group in re.findall(
+            rf"\b{kind}s?\s*(#?\d+(?:\s*(?:,|and|&)\s*#?\d+)*)",
+            question,
+            re.IGNORECASE,
+        )
+        for value in re.findall(r"\d+", group)
+    }
+    page_ids = {row["id"] for page in pages for row in page["items"] if row["kind"] == kind}
+    page_refs = {id(page) for page in pages}
+    records = {}
+    # Prefer the newest snapshot; older detail can enrich matching current rows only.
+    for read in reads:
+        data = read.data
+        if not read.ok:
+            continue
+        if id(data) in page_refs:
+            for row in data["items"]:
+                if row["kind"] != kind:
+                    continue
+                previous = records.get(row["id"], {})
+                if previous.get("status") == row["status"]:
+                    row = {**previous, **row}
+                records[row["id"]] = row
+        elif data.get("kind") == kind and (
+            not pages or data["id"] in page_ids or data["id"] in ids
+        ):
+            records[data["id"]] = data
+    if ids:
+        return [row for key, row in records.items() if key in ids], False
+
+    if kind == "refund" and re.search(
+        r"\b(?:pending|approved|rejected) refunds\b|\brefunds (?:that are|with status|which are)\b",
+        question,
+        re.IGNORECASE,
+    ):
+        statuses = {
+            status
+            for status in ("pending", "approved", "rejected")
+            if re.search(rf"\b{status}\b", question, re.IGNORECASE)
+        }
+        if statuses:
+            records = {key: row for key, row in records.items() if row["status"] in statuses}
+    return list(records.values()), bool(pages and pages[-1]["next_cursor"])
+
+
+def refund_status_reply(reads: list[Result], draft: str | None, question: str) -> str | None:
     if not reads:
         return None
     last = reads[-1]
@@ -22,18 +98,22 @@ def refund_status_reply(reads: list[Result], draft: str | None) -> str | None:
     if not any(read.data.get("simulated_refunds") for read in reads):
         return None
 
-    # A detail lookup narrows earlier search pages; separate requested details are retained.
-    details = [read.data for read in reads if read.ok and "kind" in read.data]
-    pages = [row for read in reads if read.ok for row in read.data.get("items", [])]
-    mixed = any(row["kind"] == "ticket" for row in pages + details)
-    if mixed and not _UNSUPPORTED_PAYOUT.search(draft or ""):
+    refund_requested = bool(re.search(r"\brefunds?\b", question, re.IGNORECASE))
+    ticket_requested = bool(re.search(r"\b(?:tickets?|support)\b", question, re.IGNORECASE))
+    if ticket_requested and not refund_requested:
         return None
+    # Preserve meaningful combined answers, but never allow invented bank payouts.
+    refund_rows, more_refunds = _current_records(reads, "refund", question)
+    ticket_rows, more_tickets = _current_records(reads, "ticket", question)
+    if not refund_requested or ticket_requested:
+        if ticket_rows and not _UNSUPPORTED_PAYOUT.search(draft or ""):
+            return None
+    else:
+        ticket_rows, more_tickets = [], False
 
-    rows = details if "kind" in last.data else pages
-    if not rows:
+    if not refund_rows and not ticket_rows:
         return "No matching refund records."
-    unique = {(row["kind"], row["id"]): row for row in rows}
-    refund_rows = [row for row in unique.values() if row["kind"] == "refund"]
+    rows = refund_rows + ticket_rows
     reply = []
     if len(refund_rows) > 1:
         table = ["| Refund | Order | Amount | Status |", "| --- | --- | ---: | --- |"]
@@ -47,19 +127,19 @@ def refund_status_reply(reads: list[Result], draft: str | None) -> str | None:
             f"Refund #{row['id']} for order #{row['order_id']}: **₹{row['amount']:,}**, "
             f"{_status_label(row['status'])}."
         )
-    for row in unique.values():
-        if row["kind"] == "ticket":
-            line = f"Ticket #{row['id']}: {row['status']}."
-            if row.get("replies"):
-                line += f" Latest public reply: {row['replies'][-1]['body']}"
-            reply.append(line)
-    if last.data.get("kind") == "refund" and len(unique) == 1:
-        reply.append(f"Reason: {last.data['reason'].replace('_', ' ')}.")
-        for event in last.data["events"]:
+    for row in ticket_rows:
+        line = f"Ticket #{row['id']}: {row['status']}."
+        if row.get("replies"):
+            line += f" Latest public reply: {row['replies'][-1]['body']}"
+        reply.append(line)
+    if len(rows) == 1 and refund_rows and "events" in refund_rows[0]:
+        detail = refund_rows[0]
+        reply.append(f"Reason: {detail['reason'].replace('_', ' ')}.")
+        for event in detail["events"]:
             reply.append(f"{event['created_at'][:10]}: {event['kind']} ({event['status']}).")
-        if last.data["legacy_history"] or last.data["earlier_events_omitted"]:
+        if detail["legacy_history"] or detail["earlier_events_omitted"]:
             reply.append("This is a partial history.")
-    if last.data.get("next_cursor"):
+    if more_refunds or more_tickets:
         reply.append("There are more requests on the next page.")
     reply.append("These are simulated refunds. No money is transferred.")
     return "\n\n".join(reply)

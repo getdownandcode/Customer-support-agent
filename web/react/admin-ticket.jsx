@@ -13,12 +13,13 @@ function Timeline({messages, conversation = false}) {
 
 function BodyForm({kind,id,form,update,send,verify,lastId}) {
   const reply = kind === 'reply', key = kind+'-'+id, field = 'ticket-'+key;
+  const body = form?.body || '', locked = Boolean(form?.busy || form?.hold || form?.review);
   return <form noValidate className={'request-reply '+(reply ? 'ticket-public-reply' : 'ticket-private-note')} onSubmit={e => {e.preventDefault(); void send(id,kind,lastId);}}>
-    <label htmlFor={field}>{reply ? 'Public reply to customer' : 'Private staff note (never shown to customer)'}</label>
-    <textarea id={field} name="body" rows="3" maxLength="4000" disabled={!!form?.busy || !!form?.hold || !!form?.review} value={form?.body || ''}
-      placeholder={reply ? 'Write a public reply visible in the customer request…' : 'Write a private note for staff only…'}
+    <label htmlFor={field}>{reply ? 'Public reply to customer' : 'Private staff note (staff only)'}</label>
+    <textarea id={field} name="body" rows="3" maxLength="4000" disabled={locked} value={body}
+      placeholder={reply ? 'Write a reply…' : 'Write a note…'}
       onChange={e => update(key,{body:e.target.value})}/>
-    <button className={primary} type="submit" disabled={!!form?.busy || !!form?.hold || !!form?.review}>{reply ? 'Send public reply' : 'Add private note'}</button>
+    <button className={reply ? primary : quiet} type="submit" disabled={locked || !body.trim()}>{reply ? 'Send public reply' : 'Add private note'}</button>
     {form?.hold && <button type="button" className={quiet} disabled={!!form.busy} onClick={() => verify(id,kind)}>Reload thread</button>}
     {form?.review && <button type="button" className={quiet} onClick={() => update(key,{review:false,error:''})}>Reviewed thread: unlock draft</button>}
     <p className="status-line" role="status">{form?.busy ? (form?.hold ? 'Checking…' : 'Sending…') : form?.error}</p></form>;

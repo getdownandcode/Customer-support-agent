@@ -899,3 +899,27 @@ def test_postgres_concurrent_review_refund_only_succeeds_once(engine: Engine, se
     assert len(losers) == 1
     session.expire_all()
     assert session.get(Refund, refund_id).status == RefundStatus(winners[0].data["refund_status"])
+
+
+def test_refund_checks_report_window_after_order_lock(monkeypatch, session, reference_time):
+    """A lock wait must not extend the refund reporting window."""
+    from app.services import refunds
+
+    order = session.get(Order, 1004)
+    order.delivered_at = reference_time - timedelta(hours=24) + timedelta(milliseconds=1)
+    session.commit()
+    clock = reference_time
+    original_lookup = refunds._get_owned_order
+
+    def delayed_lock(*args, **kwargs):
+        nonlocal clock
+        locked_order = original_lookup(*args, **kwargs)
+        clock += timedelta(seconds=1)
+        return locked_order
+
+    monkeypatch.setattr(refunds, "utc_now", lambda: clock)
+    monkeypatch.setattr(refunds, "_get_owned_order", delayed_lock)
+    result = refunds.request_refund(1, 1004, "cold", session=session)
+    assert result.ok is False
+    assert "24-hour" in result.message
+    assert session.scalar(select(func.count()).select_from(Refund)) == 0

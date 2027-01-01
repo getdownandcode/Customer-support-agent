@@ -30,6 +30,7 @@ function OrderCard({ order: o, open }) {
 
 function RefundDialog({ form: f, orders, change, close, run, orderError }) {
   const frame = useRef(null), closeButton = useRef(null), focusAction = useRef(null);
+  const statusRef = useRef(null), outcomeHeading = useRef(null);
   const root = document.getElementById('refund-dialog-root');
   useLayoutEffect(() => {
     if (!root) return;
@@ -40,9 +41,16 @@ function RefundDialog({ form: f, orders, change, close, run, orderError }) {
     closeButton.current?.focus();
     return () => { root.hidden = true; if (background) background.inert = wasInert; };
   }, [root]);
-  useEffect(() => {
-    if (f.preview || f.result || f.error) focusAction.current?.focus();
-  }, [f.preview, f.result, f.error]);
+  useLayoutEffect(() => {
+    // Disabling the submitted button otherwise leaves focus on BODY while a request
+    // runs, outside the modal's keyboard handler. The status remains focusable.
+    if (f.busy) {
+      statusRef.current?.focus();
+    } else if (f.preview || f.result || f.error) {
+      const action = focusAction.current;
+      (action && !action.disabled ? action : outcomeHeading.current || closeButton.current)?.focus();
+    }
+  }, [f.busy, f.preview, f.result, f.error]);
   if (!root) return null;
   const locked = Boolean(f.busy || f.uncertain);
   const { preview: p, result: r } = f;
@@ -79,7 +87,7 @@ function RefundDialog({ form: f, orders, change, close, run, orderError }) {
         {p ? 'Check eligibility again' : 'Check eligibility'}</button>
     </form>
     {p && <section className="refund-preview" aria-label="Server refund preview">
-      <h3>{p.outcome === 'eligible' ? (p.refund_status === 'pending' ? 'Pending team review' : 'Eligible for approval')
+      <h3 ref={outcomeHeading} tabIndex={-1}>{p.outcome === 'eligible' ? (p.refund_status === 'pending' ? 'Pending team review' : 'Eligible for approval')
         : p.outcome === 'handoff' ? 'Human review' : 'Not eligible'}</h3>
       <p>Order #{p.order_id} · {refundReasonLabel(p.reason)}</p>
       {p.amount != null && <p className="refund-amount">{formatRs(p.amount)}</p>}<p>{p.message}</p>
@@ -87,14 +95,14 @@ function RefundDialog({ form: f, orders, change, close, run, orderError }) {
         disabled={Boolean(f.busy)} onClick={() => run(true)}>{f.uncertain ? 'Retry confirmation' :
           p.outcome === 'handoff' ? 'Raise ticket for team' : 'Confirm refund request'}</button>}</section>}
     {r && <section className="refund-preview" aria-label="Committed refund outcome">
-      <h3>{r.ok ? (r.data.refund_status === 'pending' ? 'Pending review' : 'Refund approved') : 'Sent to our team'}</h3>
+      <h3 ref={outcomeHeading} tabIndex={-1}>{r.ok ? (r.data.refund_status === 'pending' ? 'Pending review' : 'Refund approved') : 'Sent to our team'}</h3>
       <p>{r.message}</p>
       {['refund', 'ticket'].map(kind => {
         const id = r.data?.[kind + '_id'];
         return Number.isInteger(id) && id > 0 && <a key={kind} ref={focusAction}
           href={`#requests/${kind}/${id}`} onClick={close}>Track {kind} #{id}</a>;
       })}</section>}
-    <p role="status" aria-live="polite">{r && orderError ? 'Your request was confirmed. Orders could not refresh; use Refresh to try again.' : f.status}</p>
+    <p ref={statusRef} tabIndex={-1} role="status" aria-live="polite">{r && orderError ? 'Your request was confirmed. Orders could not refresh; use Refresh to try again.' : f.status}</p>
     {f.error && <p role="alert" className="feedback feedback--error">{f.error}</p>}
   </section>, root);
 }

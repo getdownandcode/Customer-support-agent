@@ -3,21 +3,26 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from contextlib import ExitStack
 from typing import Any
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.agent.llm import LLMClient, OpenAICompatibleClient
-from app.agent.prompt import build_pending_cleared_note, format_history_messages
+from app.agent.llm import LLMClient, OpenAICompatibleClient, reuse_connections
+from app.agent.order_status import needs_latest_order_list, order_status_reply
+from app.agent.prompt import (
+    MAX_HISTORY_MESSAGES,
+    build_pending_cleared_note,
+    format_history_messages,
+)
 from app.agent.refund_status import refund_status_reply
+from app.agent.ticket_intent import TicketIntent, ticket_intent
 from app.agent.tools import (
     ACTION_RESULT_TOOLS,
-    FATAL_DB_ERRORS,
     MUTATING_TOOLS,
-    RECOVERABLE_DB_ERRORS,
-    TOOL_RUNTIME_ERRORS,
     TOOL_SCHEMAS,
+    ListOrdersArgs,
     execute_tool,
     parse_tool_arguments,
     validate_tool_arguments,
@@ -25,8 +30,7 @@ from app.agent.tools import (
 from app.config import get_settings
 from app.db import session_scope
 from app.models import Message
-from app.schemas import Action, ChatResponse, PendingAction, Result, Source, TicketOut
-from app.services import tickets as tickets_service
+from app.schemas import Action, ChatResponse, PendingAction, Result, Source
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +156,11 @@ def _acquire_conversation_lock(session: Session, customer_id: int, conversation_
 
 
 def _describe_pending_action(tool_name: str, arguments: dict[str, Any]) -> str:
+    if tool_name == "create_ticket":
+        order_id = arguments.get("order_id")
+        scope = f" for order #{order_id}" if order_id is not None else ""
+        summary = " ".join(arguments["summary"].split())
+        return f"create a support ticket{scope} (summary: {summary})"
     order_id = arguments["order_id"]
     if tool_name == "cancel_order":
         return f"cancel order #{order_id}"
@@ -198,8 +207,7 @@ def _extract_active_pending(history: list[Message]) -> PendingAction | None:
     except ValueError:
         logger.warning("Ignoring malformed pending_action on message %s", last_message.id)
         return None
-    valid_ids = {msg.id for msg in history}
-    if pending.proposed_at_message_id not in valid_ids:
+    if pending.proposed_at_message_id != last_message.id:
         logger.warning(
             "Ignoring pending_action referencing unknown message %s",
             pending.proposed_at_message_id,
@@ -254,79 +262,63 @@ def _normalize_tool_call_for_history(call: Any, fallback_id: str) -> dict[str, A
     }
 
 
-def _create_exhaustion_ticket(
-    customer_id: int,
-    user_message: str,
-    max_calls: int,
-    session: Session,
-    *,
-    conversation_id: str | None = None,
-    origin_message_id: int | None = None,
-) -> tuple[Action, str]:
-    snippet = user_message.strip().replace("\n", " ")[:180]
-    summary = f"Support loop reached {max_calls}-tool limit while handling: {snippet}"
-    try:
-        with session.begin_nested():
-            ticket = tickets_service.create_ticket(
-                customer_id, summary, order_id=None, session=session
-            )
-            if (
-                conversation_id is not None
-                and origin_message_id is not None
-                and isinstance(ticket.id, int)
-            ):
-                tickets_service.link_ticket_origin(
-                    ticket.id,
-                    customer_id,
-                    conversation_id,
-                    origin_message_id,
-                    session=session,
-                )
-            ticket_data = TicketOut.model_validate(ticket).model_dump(mode="json")
-    except FATAL_DB_ERRORS:
-        raise
-    except RECOVERABLE_DB_ERRORS + TOOL_RUNTIME_ERRORS:
-        logger.exception("Failed to create budget-exhaustion ticket for customer %s", customer_id)
-        result = Result(
-            ok=False,
-            message="Unable to create a support ticket automatically right now.",
-            data={"error": "service_error", "reason": "tool_budget_exhausted"},
-        )
-        reply = (
-            "I could not complete your request within the allowed tool steps, "
-            "and I was unable to create a ticket automatically. Please try again."
-        )
-        return Action(tool="create_ticket", result=result), reply
-
-    result = Result(
-        ok=True,
-        message=f"Created support ticket #{ticket_data['id']}.",
-        data={
-            "ticket": ticket_data,
-            "ticket_id": ticket_data["id"],
-            "handoff": True,
-            "reason": "tool_budget_exhausted",
-        },
-    )
-    reply = (
-        "I could not complete your request within the allowed tool steps, "
-        f"so I created support ticket #{ticket_data['id']} for our team to follow up."
-    )
-    return Action(tool="create_ticket", result=result), reply
+# A record lookup can establish an existing status, but never an executed write.
+# Do not trust new-action claims, or any promised demo payout, from free model prose.
+_NEW_WRITE_CLAIM = re.compile(
+    r"\b(?:i|we)(?:['’]ve)? (?:have )?(?:just |already |successfully )?"
+    r"(?:created|raised|opened|cancelled|canceled|refunded|approved|processed)\b"
+    r"[^.!?;\n]{0,60}\b(?:ticket|refund|order)\b",
+    re.IGNORECASE,
+)
+_UNVERIFIED_STATUS = re.compile(
+    r"\b(?:your (?:refund|ticket|order)|(?:refund|ticket|order) #\d+)\b"
+    r"[^.!?;\n]{0,80}\b(?:has been|was|is now|is) "
+    r"(?:approved|cancelled|canceled|created|opened|raised|refunded|processed)\b"
+    r"|(?:^|\n)\s*(?:support )?(?:refund|ticket|order)(?: #\d+)? "
+    r"(?:approved|cancelled|canceled|created|opened|raised|refunded|processed)\b",
+    re.IGNORECASE,
+)
+_PAYOUT_CLAIM = re.compile(
+    r"\b(?:(?:your|the) refund|refund #\d+|refund of|your money)\b"
+    r"(?: of)?(?: (?:₹|Rs\.?|INR|USD|\$)\s*[\d,.]+)? "
+    r"(?:has been|was|will be|is being|is) "
+    r"(?:paid|processed|credited|transferred|sent|deposited|disbursed)\b",
+    re.IGNORECASE,
+)
 
 
 def _finalize_reply(
     content: str | None,
     actions: list[Action],
     proposed_pending: tuple[str, dict[str, Any]] | None,
+    *,
+    verified_reads: bool = False,
 ) -> str:
+    # A persisted service result, including a failure, is authoritative over model prose.
+    action_reply = "\n\n".join(action.result.message for action in actions)
     if proposed_pending is not None:
         tool_name, arguments = proposed_pending
-        return _format_confirmation_prompt(tool_name, arguments)
+        prompt = _format_confirmation_prompt(tool_name, arguments)
+        if not action_reply:
+            return prompt
+        prompt = prompt.replace(
+            "No action has been taken yet.", "The proposed action has not been taken yet."
+        )
+        return f"{action_reply}\n\n{prompt}"
+    if action_reply:
+        return action_reply
     if isinstance(content, str) and content.strip():
+        claims = re.sub(r"[*_`]", "", content)
+        if (
+            _NEW_WRITE_CLAIM.search(claims)
+            or _PAYOUT_CLAIM.search(claims)
+            or (not verified_reads and _UNVERIFIED_STATUS.search(claims))
+        ):
+            return (
+                "I have not confirmed any new cancellation, refund or support ticket in "
+                "this turn. Please check Orders or Refunds & tickets, or try your request again."
+            )
         return content.strip()
-    if actions:
-        return " ".join(action.result.message for action in actions)
     return "I could not generate a response. Please rephrase your question or ask for a ticket."
 
 
@@ -389,6 +381,8 @@ def _process_tool_call(
     customer_id: int,
     session: Session,
     proposed_pending: tuple[str, dict[str, Any]] | None,
+    ticket_permission: TicketIntent,
+    ticket_already_created: bool,
     conversation_id: str | None = None,
     origin_message_id: int | None = None,
 ) -> tuple[Result, list[Source], Action | None, tuple[str, dict[str, Any]] | None]:
@@ -447,7 +441,22 @@ def _process_tool_call(
             proposed_pending,
         )
 
-    if tool_name in MUTATING_TOOLS:
+    if tool_name == "create_ticket" and (ticket_permission == "declined" or ticket_already_created):
+        message = (
+            "A support ticket was already created in this turn. Do not create another."
+            if ticket_already_created
+            else "The customer declined ticket creation. No ticket was created."
+        )
+        return (
+            Result(ok=False, message=message, data={"error": "ticket_not_authorized"}),
+            [],
+            None,
+            proposed_pending,
+        )
+
+    if tool_name in MUTATING_TOOLS or (
+        tool_name == "create_ticket" and ticket_permission != "requested"
+    ):
         dumped_args = validated_args.model_dump()
         return (
             Result(
@@ -488,13 +497,20 @@ def run_agent(
     session: Session | None = None,
     llm: LLMClient | None = None,
     progress: Callable[[str], None] | None = None,
+    pending_action_id: int | None = None,
 ) -> ChatResponse:
     """Persist turns and pending confirmations; execute at most 5 tools per turn."""
     cleaned_conversation, cleaned_message = _validate_inputs(customer_id, conversation_id, message)
+    if pending_action_id is not None and (
+        isinstance(pending_action_id, bool)
+        or not isinstance(pending_action_id, int)
+        or pending_action_id < 1
+    ):
+        raise ValueError("pending_action_id must be a positive integer.")
     max_calls = min(get_settings().max_tool_calls, MAX_TOOL_CALLS_CAP)
     notify = progress or (lambda _message: None)
 
-    with session_scope(session) as db:
+    with session_scope(session) as db, ExitStack() as resources:
         notify("Opening your conversation…")
         _acquire_conversation_lock(db, customer_id, cleaned_conversation)
         history = list(
@@ -504,9 +520,12 @@ def run_agent(
                     Message.customer_id == customer_id,
                     Message.conversation_id == cleaned_conversation,
                 )
-                .order_by(Message.id.asc())
+                .order_by(Message.id.desc())
+                .limit(MAX_HISTORY_MESSAGES + 1)
             )
         )
+        older_history_omitted = len(history) > MAX_HISTORY_MESSAGES
+        history = list(reversed(history[:MAX_HISTORY_MESSAGES]))
         active_pending = _extract_active_pending(history)
 
         user_msg = Message(
@@ -518,6 +537,39 @@ def run_agent(
         )
         db.add(user_msg)
         db.flush()
+
+        # A bare "Yes" cannot identify what another browser tab displayed. Compare the
+        # prompt ID under the conversation lock; never retarget an old decision to new work.
+        decision = is_explicit_confirmation(cleaned_message) or is_explicit_denial(cleaned_message)
+        if decision and (active_pending is not None or pending_action_id is not None):
+            if active_pending is None or pending_action_id != active_pending.proposed_at_message_id:
+                reply = (
+                    "That reply could not be matched to the pending request. No changes were made. "
+                )
+                replacement = None
+                if active_pending is not None:
+                    replacement = (active_pending.tool, active_pending.arguments)
+                    reply += (
+                        "Review this request before replying again. "
+                        + _format_confirmation_prompt(*replacement)
+                    )
+                else:
+                    reply += (
+                        "There is no pending request. Please tell me what you would like to do."
+                    )
+                proposal = _persist_assistant_message(
+                    db,
+                    customer_id=customer_id,
+                    conversation_id=cleaned_conversation,
+                    reply=reply,
+                    sources=[],
+                    actions=[],
+                    proposed_pending=replacement,
+                )
+                return ChatResponse(
+                    reply=reply,
+                    pending_action_id=proposal.id if replacement else None,
+                )
 
         # Resolve explicit confirmation or denial deterministically with no extra LLM call.
         if active_pending is not None and active_pending.proposed_at_message_id < user_msg.id:
@@ -570,6 +622,7 @@ def run_agent(
         llm_messages = format_history_messages(
             [(msg.role, msg.content) for msg in [*history, user_msg]],
             system_notes=system_notes,
+            older_history_omitted=older_history_omitted,
         )
 
         sources: list[Source] = []
@@ -577,10 +630,17 @@ def run_agent(
         proposed_pending: tuple[str, dict[str, Any]] | None = None
         attempted_calls = 0
         exhausted = False
-        request_lookups_only = True
-        request_read_results: list[Result] = []
+        lookup_tools: set[str] = set()
+        lookup_results: list[Result] = []
         reply = ""
-        llm_client = llm if llm is not None else OpenAICompatibleClient()
+        llm_client = (
+            llm
+            if llm is not None
+            else resources.enter_context(reuse_connections(OpenAICompatibleClient()))
+        )
+        ticket_permission = (
+            "declined" if is_explicit_denial(cleaned_message) else ticket_intent(cleaned_message)
+        )
 
         while True:
             notify("Preparing your reply…")
@@ -591,19 +651,35 @@ def run_agent(
 
             if not raw_tool_calls:
                 content = assistant_response.get("content")
-                if request_lookups_only:
-                    content = refund_status_reply(request_read_results, content) or content
-                reply = _finalize_reply(content, actions, proposed_pending)
+                if lookup_tools <= {"list_requests", "get_request"}:
+                    content = (
+                        refund_status_reply(lookup_results, content, cleaned_message) or content
+                    )
+                elif lookup_tools <= {"list_orders", "get_order"}:
+                    if attempted_calls < max_calls and needs_latest_order_list(
+                        lookup_results, cleaned_message
+                    ):
+                        # Only an ordered customer-scoped list can establish the newest order.
+                        notify("Checking your latest order…")
+                        result, _ = execute_tool(
+                            "list_orders", ListOrdersArgs(), customer_id=customer_id, session=db
+                        )
+                        attempted_calls += 1
+                        lookup_results.append(result)
+                    content = order_status_reply(lookup_results, cleaned_message) or content
+                reply = _finalize_reply(
+                    content,
+                    actions,
+                    proposed_pending,
+                    verified_reads=any(result.ok for result in lookup_results),
+                )
                 break
 
             normalized_calls = [
                 _normalize_tool_call_for_history(call, f"call_{attempted_calls + idx + 1}")
                 for idx, call in enumerate(raw_tool_calls)
             ]
-            request_lookups_only = request_lookups_only and all(
-                call["function"]["name"] in {"list_requests", "get_request"}
-                for call in normalized_calls
-            )
+            lookup_tools.update(call["function"]["name"] for call in normalized_calls)
             llm_messages.append(
                 {
                     "role": "assistant",
@@ -633,11 +709,15 @@ def run_agent(
                     customer_id=customer_id,
                     session=db,
                     proposed_pending=proposed_pending,
+                    ticket_permission=ticket_permission,
+                    ticket_already_created=any(
+                        item.tool == "create_ticket" and item.result.ok for item in actions
+                    ),
                     conversation_id=cleaned_conversation,
                     origin_message_id=user_msg.id,
                 )
-                if request_lookups_only:
-                    request_read_results.append(result)
+                if name in {"list_requests", "get_request", "list_orders", "get_order"}:
+                    lookup_results.append(result)
                 if new_sources:
                     sources = _merge_sources(sources, new_sources)
                 if action is not None:
@@ -652,25 +732,27 @@ def run_agent(
 
             if exhausted:
                 proposed_pending = None
-                if request_lookups_only:
+                if lookup_tools <= {"list_requests", "get_request"}:
                     reply = (
                         "I couldn’t finish checking your requests in one turn. "
                         "No refund or ticket was created or changed. Give me a specific refund "
                         "or ticket number, or open Refunds & support tickets to see the list."
                     )
                     break
-                ticket_action, reply = _create_exhaustion_ticket(
-                    customer_id,
-                    cleaned_message,
-                    max_calls,
-                    db,
-                    conversation_id=cleaned_conversation,
-                    origin_message_id=user_msg.id,
-                )
-                actions.append(ticket_action)
+                # Exhaustion is not customer consent. Never turn arbitrary read
+                # requests, malformed calls or model loops into new support tickets.
+                if actions:
+                    reply = " ".join(action.result.message for action in actions)
+                    reply += " No further action was taken. Please retry if needed."
+                else:
+                    reply = (
+                        "I could not complete your request within the allowed tool steps. "
+                        "No refund or ticket was created or changed. Please try again or "
+                        "explicitly ask for a support ticket if you’d like help from our team."
+                    )
                 break
 
-        _persist_assistant_message(
+        assistant_message = _persist_assistant_message(
             db,
             customer_id=customer_id,
             conversation_id=cleaned_conversation,
@@ -679,4 +761,9 @@ def run_agent(
             actions=actions,
             proposed_pending=proposed_pending,
         )
-        return ChatResponse(reply=reply, sources=sources, actions=actions)
+        return ChatResponse(
+            reply=reply,
+            sources=sources,
+            actions=actions,
+            pending_action_id=assistant_message.id if proposed_pending else None,
+        )

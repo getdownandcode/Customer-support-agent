@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { submitRefundDecision } from '../core.js';
 import { formatDateTime, formatRs, refundReasonLabel, refundStatusLabel } from '../view-models.js';
 import { TicketDetail } from './admin-ticket.jsx';
@@ -47,7 +47,16 @@ export function StaffWorkspace({api, current, invalidate, Header}) {
   const [filter, setFilter] = useState({status:'open', assignment:'all'}), filters = useRef(filter);
   const [selected, select] = useState(null), active = useRef(null), [revision, reload] = useState(0);
   const [forms, setForms] = useState({}), pending = useRef(new Set());
+  const restoreTicket = useRef(null), inboxHeading = useRef(null);
   function open(id) { active.current = id; select(id); reload(v => v+1); }
+  function closeTicket() { restoreTicket.current = active.current; open(null); }
+  useLayoutEffect(() => {
+    if (selected !== null || restoreTicket.current == null) return;
+    const button = document.getElementById('open-ticket-'+restoreTicket.current);
+    restoreTicket.current = null;
+    if (button && !button.disabled) button.focus();
+    if (!button || document.activeElement !== button) inboxHeading.current?.focus();
+  }, [selected]);
   function loadRefunds() { return fetchRefunds(() => api.listPendingRefunds()); }
   function loadTickets(append = false) {
     return fetchTickets(() => api.listInboxTickets({...filters.current, beforeId:append ? tickets.rows.at(-1)?.id : null}), append);
@@ -114,7 +123,7 @@ export function StaffWorkspace({api, current, invalidate, Header}) {
             <div className="admin-card__actions">{[['Approve','approved','primary'],['Reject','rejected','destructive']].map(([label,val,style]) =>
               <button key={val} type="button" className={'button button--'+style} aria-label={label+' refund #'+r.id} disabled={locked || refunds.busy} onClick={() => decide(r.id,val)}>{label}</button>)}</div></Card>)}
         </ListRegion></section>
-      <section className="admin-column" aria-labelledby="tickets-title"><div className="admin-column__header"><h2 id="tickets-title">Support inbox</h2><p className="admin-column__subtitle">Claim, reply and resolve tickets</p></div>
+      <section className="admin-column" aria-labelledby="tickets-title"><div className="admin-column__header"><h2 id="tickets-title" ref={inboxHeading} tabIndex={-1}>Support inbox</h2><p className="admin-column__subtitle">Claim, reply and resolve tickets</p></div>
         <div className="request-filters" aria-label="Ticket inbox filters">
           {Object.entries({status:[['open','Open'],['closed','Resolved'],['all','All statuses']],assignment:[['all','All tickets'],['unassigned','Unassigned'],['mine','Assigned to me']]}).map(([name, options]) =>
             <label key={name} htmlFor={'ticket-filter-'+name}>{name === 'status' ? 'Status' : 'Assignment'}
@@ -126,13 +135,13 @@ export function StaffWorkspace({api, current, invalidate, Header}) {
               ['Customer','#'+t.customer_id+(t.customer_name ? ' '+t.customer_name : '')],['Order',t.order_id == null ? 'Not linked' : '#'+t.order_id],
               'assigned_at' in t && ['Assigned', !t.assigned_at ? 'Unassigned' : t.assigned_to_me ? 'You' : t.assigned_identity_id ? 'Staff #'+t.assigned_identity_id : 'Another staff member'],
               t.legacy_context && ['Conversation','No linked conversation'],['Opened',formatDateTime(t.created_at)]]}/>
-            <button type="button" className="button button--quiet button--compact" disabled={locked} onClick={() => open(t.id)}>Open ticket #{t.id}</button></Card>)}
+            <button id={'open-ticket-'+t.id} type="button" className="button button--quiet button--compact" disabled={locked} onClick={() => open(t.id)}>Open ticket #{t.id}</button></Card>)}
         </ListRegion>
         <button id="tickets-more" type="button" className="button button--quiet" disabled={locked || tickets.busy} hidden={!tickets.more} onClick={() => loadTickets(true)}>Load more tickets</button>
       </section></div>
     {selected == null ? <section id="ticket-detail" className="ticket-detail" aria-label="Ticket detail" hidden/> :
       <TicketDetail key={selected} id={selected} revision={revision} api={api} current={() => current() && active.current === selected} invalidate={invalidate}
-        close={() => open(null)} forms={forms} updateForm={updateForm} sendBody={sendBody} verifyBody={verifyBody} notify={setNotice}
+        close={closeTicket} forms={forms} updateForm={updateForm} sendBody={sendBody} verifyBody={verifyBody} notify={setNotice}
         reload={() => { if (active.current === selected) reload(v => v+1); void loadTickets(); }}/>}
   </>;
 }

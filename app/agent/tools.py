@@ -298,6 +298,7 @@ def _dispatch_tool(
             session=session,
         )
         data = page.model_dump(mode="json")
+        data["lookup"] = validated_args.model_dump(mode="json")
         if validated_args.kind == "refund" or any(record.kind == "refund" for record in page.items):
             data.update(currency="INR", simulated_refunds=True)
         return Result(ok=True, message="Loaded request page.", data=data), []
@@ -415,14 +416,15 @@ def execute_tool(
             Result(
                 ok=False,
                 message=f"{label} was not found.",
-                data={"error": "order_not_found"},
+                data={"error": "order_not_found", "order_id": order_id},
             ),
             [],
         )
     except FATAL_DB_ERRORS:
         raise
-    except RECOVERABLE_DB_ERRORS + TOOL_RUNTIME_ERRORS:
-        logger.exception("Tool '%s' failed while serving customer %s", tool_name, customer_id)
+    except RECOVERABLE_DB_ERRORS + TOOL_RUNTIME_ERRORS as error:
+        # SQLAlchemy exceptions can include bound customer text; log the class only.
+        logger.warning("Tool '%s' failed (%s).", tool_name, type(error).__name__)
         return (
             Result(
                 ok=False,

@@ -1563,7 +1563,7 @@ a.button {
 .refund-dialog form { display: grid; gap: 16px; margin-block: 20px; }
 .refund-dialog fieldset { margin: 0; border: 1px solid #e0e6ee; border-radius: 10px; padding: 12px; min-width: 0; }
 .refund-dialog legend { font-weight: 600; padding-inline: 4px; }
-.refund-dialog select { display: block; width: 100%; min-height: 44px; margin-top: 8px; font: inherit; }
+.refund-dialog select { display: block; width: 100%; margin-top: 8px; }
 .refund-choice { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
 .refund-choice input { width: 20px; height: 20px; flex-shrink: 0; accent-color: #172033; }
 .refund-preview { padding: 16px; margin-top: 16px; border-radius: 10px; background: #edf2f8; }
@@ -1602,7 +1602,7 @@ a.button {
 .requests-list > .placeholder { font-size: 0.8125rem; padding: 0; }
 .request-filters { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
 .request-filters label { display: flex; flex-direction: column; gap: var(--space-1); font-size: 0.8125rem; font-weight: 500; }
-.request-filters select {
+.request-filters select, .refund-dialog select {
   appearance: none;
   font: inherit;
   font-size: 0.875rem;
@@ -1615,8 +1615,10 @@ a.button {
   padding: 6px 36px 6px var(--space-3);
   max-width: 100%;
 }
+.refund-dialog select { min-height: 44px; font-size: 1rem; text-overflow: ellipsis; }
+.refund-dialog select:disabled { background-color: var(--color-secondary); color: var(--color-muted); cursor: not-allowed; }
 @media (forced-colors: active) {
-  .request-filters select { appearance: auto; background-image: none; }
+  .request-filters select, .refund-dialog select { appearance: auto; background-image: none; }
 }
 .requests-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: var(--space-4); }
 .requests-list > .request-card:only-child { width: 100%; max-width: 400px; }
@@ -1630,6 +1632,53 @@ a.button {
   gap: var(--space-4);
   max-width: 960px;
 }
+/* Ticket context stays compact; the conversation gets the larger column. */
+.request-detail-grid--ticket {
+  grid-template-columns: minmax(0, 280px) minmax(0, 1fr);
+  grid-template-areas: "summary thread" "history thread";
+  grid-template-rows: auto 1fr;
+  max-width: 1120px;
+}
+.request-detail-grid--ticket > .request-card { grid-area: summary; }
+.request-detail-grid--ticket > .request-history { grid-area: history; }
+.request-detail-grid--ticket > :is(.request-card, .request-history) {
+  padding: var(--space-3);
+  font-size: 0.875rem;
+  gap: var(--space-2);
+}
+.request-thread {
+  grid-area: thread;
+  min-width: 0;
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.request-thread h4 { font-size: 1rem; font-weight: 600; color: var(--color-ink); }
+.request-thread > .muted, .request-thread time { font-size: 0.8125rem; color: var(--color-muted); }
+.request-thread .request-reply { margin-top: var(--space-1); }
+.request-thread .request-reply textarea {
+  min-height: 100px;
+  resize: vertical;
+  border-color: #8190a2;
+  border-radius: var(--radius-sm);
+}
+.request-thread .request-reply button { align-self: flex-end; }
+@media (max-width: 900px) {
+  .request-detail-grid--ticket {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "summary" "thread" "history";
+    grid-template-rows: auto;
+  }
+  .request-thread { padding: var(--space-4); }
+}
+@media (max-width: 600px) {
+  .request-thread .request-reply button { align-self: stretch; min-height: 44px; }
+}
+
 .request-history {
   min-width: 0;
   padding: var(--space-4);
@@ -1722,3 +1771,37 @@ a.button {
   font-variant-numeric: tabular-nums;
 }
 .notification-unread { border-inline-start: 3px solid var(--color-accent-blue); }
+
+/* Keep staff workflow controls compact without reducing touch targets. */
+#ticket-detail .admin-card__actions .button { flex: 0 1 auto; }
+#ticket-detail .request-reply textarea,
+#ticket-detail .request-reply input {
+  border-color: #8190a2;
+  border-radius: var(--radius-sm);
+}
+#ticket-detail .ticket-assign {
+  display: grid;
+  grid-template-columns: minmax(0, 10rem) max-content;
+  justify-content: start;
+  align-items: end;
+}
+.ticket-assign > label, .ticket-assign > .status-line { grid-column: 1 / -1; }
+.ticket-assign > input { min-width: 0; }
+.ticket-assign > .button { min-height: 44px; }
+#ticket-detail .ticket-public-reply, #ticket-detail .ticket-private-note {
+  width: min(100%, 68ch);
+}
+.ticket-public-reply > button[type="submit"],
+.ticket-private-note > button[type="submit"] { align-self: flex-end; }
+.ticket-private-note textarea { background: var(--color-secondary); }
+@media (max-width: 700px), (any-pointer: coarse) {
+  .order-refund,
+  .request-reply .button,
+  #requests-retry, #requests-more,
+  .admin-grid .button,
+  .admin-header .button,
+  #ticket-detail .admin-card__actions .button,
+  #tickets-more { min-height: 44px; }
+  .ticket-public-reply > button[type="submit"],
+  .ticket-private-note > button[type="submit"] { align-self: stretch; }
+}

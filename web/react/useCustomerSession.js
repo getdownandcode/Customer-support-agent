@@ -20,6 +20,7 @@ export function useCustomerSession(api) {
   const [signingOut, setSigningOut] = useState(false);
   const generation = useRef(0);
   const logoutIn = useRef(null);
+  const conversationScope = useRef(null);
   const begin = useCallback(() => {
     ++generation.current;
     logoutIn.current = null;
@@ -28,6 +29,7 @@ export function useCustomerSession(api) {
     return generation.current;
   }, []);
   const signedOut = useCallback((epoch, panel, ordersPlaceholder = signin, clearDraft = false) => {
+    if (clearDraft) conversationScope.current = null;
     setSession({ ...blank, epoch, loading: false, panel, ordersPlaceholder, clearDraft });
   }, []);
   const check = useCallback(async () => {
@@ -44,8 +46,12 @@ export function useCustomerSession(api) {
         return;
       }
       const storageKey = conversationStorageKey(me);
-      setSession({ ...blank, epoch, auth: me, storageKey, loading: false,
-        conversation: getOrCreateConversationId(storage(), undefined, storageKey) });
+      // The same in-page account retains its conversation even when localStorage
+      // is unavailable. Otherwise session renewal could orphan an in-flight turn.
+      const conversation = conversationScope.current?.storageKey === storageKey ?
+        conversationScope.current.conversation : getOrCreateConversationId(storage(), undefined, storageKey);
+      conversationScope.current = { storageKey, conversation };
+      setSession({ ...blank, epoch, auth: me, storageKey, loading: false, conversation });
     } catch (e) {
       if (epoch !== generation.current) return;
       const status = e instanceof ApiError ? e.status : 0;

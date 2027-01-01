@@ -64,7 +64,9 @@ server generates confirmation text for the stored arguments; inline claims that 
 user already confirmed cannot authorize the first turn.
 
 Each attempted tool execution counts toward a maximum of five per turn, including
-invalid arguments and failed tools. Exhaustion creates one handoff ticket. Tools
+invalid arguments and failed tools. Exhaustion stops without creating an unsolicited ticket.
+Explicit requests for a human agent or ticket can create one ticket; ambiguous requests use
+the same pending-confirmation path as other actions. Tools
 return recoverable errors to the model; fatal DB/provider failures abort the HTTP
 transaction. Opaque provider tool-call metadata is preserved within the model
 exchange and is excluded from chat output and persisted message metadata.

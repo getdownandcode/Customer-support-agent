@@ -5,6 +5,7 @@ from functools import lru_cache
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, Engine, create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -23,9 +24,26 @@ def create_app_engine(*, force_null_pool: bool = False) -> Engine:
             poolclass=NullPool,
             connect_args={"connect_timeout": 5, "prepare_threshold": None},
         )
-    if force_null_pool:
-        return create_engine(settings.database_url, pool_pre_ping=True, poolclass=NullPool)
-    return create_engine(settings.database_url, pool_pre_ping=True)
+    options = {"poolclass": NullPool} if force_null_pool else {}
+    sqlite = make_url(settings.database_url).get_backend_name() == "sqlite"
+    if sqlite:
+        # Python 3.12's legacy mode can commit SAVEPOINT writes before the outer
+        # Session transaction. Use real transactions for reads, DDL and savepoints.
+        options["connect_args"] = {"autocommit": False}
+    engine = create_engine(settings.database_url, pool_pre_ping=True, **options)
+    if sqlite:
+
+        @event.listens_for(engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            # SQLite applies this PRAGMA only outside a transaction.
+            autocommit = connection.autocommit
+            connection.autocommit = True
+            try:
+                connection.execute("PRAGMA foreign_keys=ON")
+            finally:
+                connection.autocommit = autocommit
+
+    return engine
 
 
 @lru_cache

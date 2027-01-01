@@ -180,6 +180,8 @@ export function parseChatResponse(value, options) {
   const response = requireObject(value, options);
   return {
     reply: requireString(response.reply, options),
+    ...(response.pending_action_id === undefined ? {} : { pending_action_id:
+      response.pending_action_id === null ? null : requireInteger(response.pending_action_id, { min: 1, ...options }) }),
     sources: requireArray(response.sources, options).map((item) => parseSource(item, options)),
     actions: requireArray(response.actions, options).map((item) => parseAction(item, options)),
   };
@@ -867,15 +869,15 @@ export function createApi(fetchImpl, baseUrl = '') {
       return parseMessageList(await json(path, { cache: 'no-store', bindSession: true }));
     },
 
-    async sendChat(conversationId, message) {
+    async sendChat(conversationId, message, { pendingActionId } = {}) {
       const data = await json('/api/chat', {
         method: 'POST',
-        body: { conversation_id: conversationId, message },
+        body: { conversation_id: conversationId, message, ...(pendingActionId == null ? {} : { pending_action_id: pendingActionId }) },
       });
       return parseChatResponse(data);
     },
 
-    async streamChat(conversationId, message, { onStatus, signal } = {}) {
+    async streamChat(conversationId, message, { onStatus, signal, pendingActionId } = {}) {
       const generation = authGeneration;
       const headers = {
         Accept: 'text/event-stream',
@@ -885,7 +887,7 @@ export function createApi(fetchImpl, baseUrl = '') {
       const options = {
         method: 'POST',
         headers,
-        body: JSON.stringify({ conversation_id: conversationId, message }),
+        body: JSON.stringify({ conversation_id: conversationId, message, ...(pendingActionId == null ? {} : { pending_action_id: pendingActionId }) }),
       };
       if (signal) options.signal = signal;
 
@@ -908,6 +910,9 @@ export function createApi(fetchImpl, baseUrl = '') {
           text = '';
         }
         const error = parseHttpErrorBody(text, response.status, response.headers);
+        // A gateway response can replace the stream after the server committed.
+        // Reconcile history rather than enabling a duplicate write.
+        if ([502, 503, 504].includes(error.status)) error.ambiguous = true;
         if (error.status === 401 && generation === authGeneration) clearAuth();
         throw error;
       }

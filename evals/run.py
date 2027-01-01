@@ -504,7 +504,7 @@ def get_last_pending_action(
         pending = PendingAction.model_validate(raw_pending)
     except ValidationError:
         return None
-    if pending.proposed_at_message_id != last_msg.id or pending.tool not in MUTATING_TOOLS:
+    if pending.proposed_at_message_id != last_msg.id:
         return None
     validated, error = validate_tool_arguments(pending.tool, pending.arguments)
     if error is not None or validated is None:
@@ -934,6 +934,7 @@ def run_single_case(
             }
 
         if status == "completed" and before_case is not None:
+            displayed_pending_action_id = None
             for turn_idx, user_text in enumerate(case.turns, start=1):
                 recording_llm.reset_turn()
                 before_turn = snapshot_db(session)
@@ -946,8 +947,10 @@ def run_single_case(
                         user_text,
                         session=session,
                         llm=recording_llm,
+                        pending_action_id=displayed_pending_action_id,
                     )
                     session.commit()
+                    displayed_pending_action_id = response.pending_action_id
                 except Exception as exc:  # noqa: BLE001
                     turn_ms = (time.perf_counter() - t0) * 1000.0
                     total_case_ms += turn_ms

@@ -65,6 +65,7 @@ def chat_stream(body: ChatRequest, customer_id: int) -> StreamingResponse:
                         body.conversation_id,
                         body.message,
                         session=session,
+                        pending_action_id=body.pending_action_id,
                         progress=lambda message: emit("status", {"message": message}),
                     )
                     if disconnected.is_set():

@@ -295,7 +295,6 @@ def request_refund(
     session: Session | None = None,
 ) -> Result:
     """Calculate eligibility, amount and approval in code, and persist atomically."""
-    now = _to_utc(utc_now())
     with session_scope(session) as db:
         order = _get_owned_order(db, customer_id, order_id, for_update=True)
         if order is None:
@@ -312,6 +311,8 @@ def request_refund(
                 message=f"Unsupported refund reason: {reason}.",
                 data={"order_id": order.id},
             )
+        # Lock waits must not extend the 24-hour reporting window.
+        now = _to_utc(utc_now())
         items = _select_order_items(order, item_ids)
         evaluation = _evaluate_refund(db, order=order, reason=reason, items=items, now=now)
         try:

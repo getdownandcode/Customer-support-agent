@@ -15,7 +15,13 @@ ConversationId = Annotated[str, Path(min_length=1, max_length=64, pattern=r"^[a-
 
 @router.post("", dependencies=[Depends(require_csrf)])
 def chat(body: ChatRequest, customer_id: CustomerDep, session: SessionDep) -> ChatResponse:
-    return run_agent(customer_id, body.conversation_id, body.message, session=session)
+    return run_agent(
+        customer_id,
+        body.conversation_id,
+        body.message,
+        session=session,
+        pending_action_id=body.pending_action_id,
+    )
 
 
 @router.post("/stream", dependencies=[Depends(require_csrf)])

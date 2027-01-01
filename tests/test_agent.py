@@ -753,7 +753,14 @@ def test_confirmation_executes_deterministically_across_reload_and_prevents_repl
     # Deterministic confirmation path must make ZERO LLM calls.
     with Session(engine, expire_on_commit=False) as reloaded_turn2:
         llm_turn2 = FakeLLM([])
-        turn2 = run_agent(1, "reload-1", "Haan, kar do!", session=reloaded_turn2, llm=llm_turn2)
+        turn2 = run_agent(
+            1,
+            "reload-1",
+            "Haan, kar do!",
+            session=reloaded_turn2,
+            llm=llm_turn2,
+            pending_action_id=turn1.pending_action_id,
+        )
         assert len(llm_turn2.calls) == 0
         assert log["cancel_order"] == [(1, 1003)]
         assert len(turn2.actions) == 1
@@ -804,7 +811,14 @@ def test_ambiguous_item_clarification_then_confirmed_refund(monkeypatch, session
     assert "#1004" in t2.reply and "#10041" in t2.reply
 
     llm_t3 = FakeLLM([])
-    t3 = run_agent(1, "refund-1", "Yes, please proceed.", session=session, llm=llm_t3)
+    t3 = run_agent(
+        1,
+        "refund-1",
+        "Yes, please proceed.",
+        session=session,
+        llm=llm_t3,
+        pending_action_id=t2.pending_action_id,
+    )
     assert len(llm_t3.calls) == 0
     assert log["request_refund"] == [(1, 1004, "wrong", [10041])]
     assert len(t3.actions) == 1
@@ -815,7 +829,7 @@ def test_ambiguous_item_clarification_then_confirmed_refund(monkeypatch, session
 
 def test_denial_clears_pending_deterministically_without_calling_llm(monkeypatch, session: Session):
     log = _install_stubs(monkeypatch)
-    run_agent(
+    proposal = run_agent(
         1,
         "deny-1",
         "Cancel 1003",
@@ -829,7 +843,14 @@ def test_denial_clears_pending_deterministically_without_calling_llm(monkeypatch
     )
 
     llm_deny = FakeLLM([])
-    res = run_agent(1, "deny-1", "No, don't cancel", session=session, llm=llm_deny)
+    res = run_agent(
+        1,
+        "deny-1",
+        "No, don't cancel",
+        session=session,
+        llm=llm_deny,
+        pending_action_id=proposal.pending_action_id,
+    )
     assert len(llm_deny.calls) == 0
     assert log["cancel_order"] == []
     assert res.actions == []
@@ -853,7 +874,7 @@ def test_replacement_and_unrelated_turn_clear_prior_pending_action(monkeypatch, 
             ]
         ),
     )
-    run_agent(
+    replacement = run_agent(
         1,
         "replace-1",
         "Actually my order 1004 food was cold",
@@ -867,7 +888,14 @@ def test_replacement_and_unrelated_turn_clear_prior_pending_action(monkeypatch, 
             ]
         ),
     )
-    run_agent(1, "replace-1", "Yes", session=session, llm=FakeLLM([]))
+    run_agent(
+        1,
+        "replace-1",
+        "Yes",
+        session=session,
+        llm=FakeLLM([]),
+        pending_action_id=replacement.pending_action_id,
+    )
     assert log["cancel_order"] == []
     assert log["request_refund"] == [(1, 1004, "cold", [])]
 
@@ -975,10 +1003,11 @@ def test_cross_customer_order_and_conversation_isolation(monkeypatch, session: S
     )
     run_agent(1, "iso-1", "Show me order 2001", session=session, llm=llm_get)
     assert log["get_order"] == [(1, 2001)]
-    assert log["create_ticket"] == [(1, "Check 2001", 2001)]
+    assert log["create_ticket"] == []
     tool_msgs = [m for m in llm_get.calls[-1][0] if m.get("role") == "tool"]
     assert all("Meera" not in m["content"] for m in tool_msgs)
-    assert all(json.loads(m["content"])["data"]["error"] == "order_not_found" for m in tool_msgs)
+    assert json.loads(tool_msgs[0]["content"])["data"]["error"] == "order_not_found"
+    assert json.loads(tool_msgs[1]["content"])["data"]["confirmation_required"] is True
 
     # Customer 1 proposes cancelling 1003 in conv "shared".
     run_agent(
@@ -1050,7 +1079,7 @@ def test_malformed_json_arguments_return_error_result(monkeypatch, session: Sess
 # --- Tool budget exhaustion & handoff failures ---
 
 
-def test_batched_six_calls_exhausts_budget_creates_one_ticket_and_stops(
+def test_batched_six_calls_exhausts_budget_without_creating_ticket_and_stops(
     monkeypatch, session: Session
 ):
     log = _install_stubs(monkeypatch)
@@ -1064,14 +1093,10 @@ def test_batched_six_calls_exhausts_budget_creates_one_ticket_and_stops(
     response = run_agent(1, "budget-batch", "Loop forever", session=session, llm=llm)
 
     assert len(log["list_orders"]) == 5
-    assert len(log["create_ticket"]) == 1
-    assert log["create_ticket"][0][0] == 1
-    assert log["create_ticket"][0][2] is None
+    assert log["create_ticket"] == []
     assert len(llm.calls) == 1
-    assert len(response.actions) == 1
-    assert response.actions[0].tool == "create_ticket"
-    assert response.actions[0].result.ok is True
-    assert response.actions[0].result.data["reason"] == "tool_budget_exhausted"
+    assert response.actions == []
+    assert "No refund or ticket was created or changed" in response.reply
 
 
 @pytest.mark.parametrize("scenario", ["valid_pages", "unowned_request", "invalid_arguments"])
@@ -1135,8 +1160,8 @@ def test_invalid_calls_and_split_batches_count_toward_budget(monkeypatch, sessio
     assert len(log["list_orders"]) == 1
     assert len(log["search_docs"]) == 1
     assert log["cancel_order"] == []
-    assert len(log["create_ticket"]) == 1
-    assert response.actions[0].tool == "create_ticket"
+    assert log["create_ticket"] == []
+    assert response.actions == []
     assert (
         _conversation_messages(session, 1, "budget-split")[-1].meta_json["pending_action"] is None
     )
@@ -1149,7 +1174,8 @@ def test_exactly_five_calls_then_reply_succeeds_without_ticket(monkeypatch, sess
     response = run_agent(1, "budget-exact", "Show orders", session=session, llm=llm)
     assert len(log["list_orders"]) == 5
     assert log["create_ticket"] == []
-    assert response.reply == "Here are your orders."
+    assert "| Order | Restaurant | Status | Total | Delivery time (UTC) |" in response.reply
+    assert response.reply.count("\n| #") == 5
 
 
 def test_budget_exhaustion_handles_ticket_integrity_error_without_partial_write(
@@ -1171,11 +1197,14 @@ def test_budget_exhaustion_handles_ticket_integrity_error_without_partial_write(
         raise AssertionError("Expected IntegrityError")
 
     _install_stubs(monkeypatch, ticket_fn=broken_ticket)
-    six_calls = [_tool_call("list_orders", {}, f"c{i}") for i in range(6)]
+    six_calls = [
+        _tool_call("create_ticket", {"summary": "Explicit ticket"}, "t1"),
+        *[_tool_call("list_orders", {}, f"c{i}") for i in range(5)],
+    ]
     response = run_agent(
         1,
         "budget-fail",
-        "Loop forever",
+        "Create a support ticket",
         session=session,
         llm=FakeLLM([_assistant(None, *six_calls)]),
     )
@@ -1183,7 +1212,8 @@ def test_budget_exhaustion_handles_ticket_integrity_error_without_partial_write(
     assert len(response.actions) == 1
     assert response.actions[0].tool == "create_ticket"
     assert response.actions[0].result.ok is False
-    assert "unable to create a ticket" in response.reply.lower()
+    assert "could not complete" in response.reply.lower()
+    assert "No further action was taken" in response.reply
     assert session.scalar(select(func.count()).select_from(Ticket)) == 0
     assert [m.role for m in _conversation_messages(session, 1, "budget-fail")] == [
         "user",
@@ -1317,7 +1347,7 @@ def test_postgres_concurrent_confirmations_execute_pending_action_only_once(
 
     _install_stubs(monkeypatch, cancel_fn=slow_cancel)
     conv_id = "pg-concurrent-confirm"
-    run_agent(
+    proposal = run_agent(
         1,
         conv_id,
         "Cancel order 1003",
@@ -1345,6 +1375,7 @@ def test_postgres_concurrent_confirmations_execute_pending_action_only_once(
                     "Yes",
                     session=thread_session,
                     llm=FakeLLM([_assistant(fallback_reply)]),
+                    pending_action_id=proposal.pending_action_id,
                 )
                 thread_session.commit()
                 with lock:
@@ -1498,7 +1529,7 @@ def test_refund_chip_survives_an_unfiltered_page(session):
     )
     result = run_agent(1, "chip", "What is the status of my refunds?", session=session, llm=llm)
     assert "₹50" in result.reply and "No money is transferred" in result.reply
-    assert "$" not in result.reply and "Ticket #" in result.reply
+    assert "$" not in result.reply and "Ticket #" not in result.reply
 
 
 def test_refund_lookup_does_not_replace_policy_or_failed_ticket_explanations(session, monkeypatch):
@@ -1528,3 +1559,512 @@ def test_refund_lookup_does_not_replace_policy_or_failed_ticket_explanations(ses
         llm=llm,
     )
     assert result.reply == expected and result.sources and not result.actions
+
+
+def test_order_list_is_grounded_even_when_model_emits_a_broken_table(session):
+    from app.services.showcase import create_fixtures
+
+    customer = Customer(name="Showcase order checks")
+    session.add(customer)
+    session.flush()
+    orders = create_fixtures(session, customer.id)
+    bad_reply = (
+        "| Order | Restaurant | Status | Total |\n| --- | --- | --- | --- |\n"
+        "| #1 | Wrong place | delivered | $5 |\n| #2 | Wrong cafe | $9 |\n"
+        "I can find the courier's exact location shortly."
+    )
+    model = FakeLLM([_assistant(None, _tool_call("list_orders", {})), _assistant(bad_reply)])
+    answer = run_agent(
+        customer.id, "grounded-list", "Where is my order?", session=session, llm=model
+    )
+    assert "Delivery time (UTC)" in answer.reply
+    table = [line for line in answer.reply.splitlines() if line.startswith("|")]
+    assert len(table) == 7 and all(line.count("|") == 6 for line in table)
+    assert all(f"| #{oid} |" in answer.reply for oid in orders.values())
+    assert (
+        f"| #{orders['Demo · Biryani Box']} | Demo · Biryani Box | on the way | ₹330 | ETA passed:"
+        in answer.reply
+    )
+    assert (
+        f"| #{orders['Demo · Dumpling Club']} | Demo · Dumpling Club | delivered | ₹490 | Delivered"
+        in answer.reply
+    )
+    assert "Live courier location is unavailable" in answer.reply
+    assert "$" not in answer.reply and "Wrong place" not in answer.reply
+    assert "exact location shortly" not in answer.reply
+    assert not answer.actions and not answer.sources
+    assert _conversation_messages(session, customer.id, "grounded-list")[-1].content == answer.reply
+
+
+@pytest.mark.parametrize(
+    ("question", "order_id", "expected_status"),
+    [
+        ("Where is my latest order?", 1003, "placed"),
+        ("What is the status of order #1001?", 1001, "on the way"),
+        ("Has order 1004 been delivered already?", 1004, "delivered"),
+    ],
+)
+def test_order_lookup_respects_specific_or_latest_id(session, question, order_id, expected_status):
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_orders", {})),
+            _assistant("Order 777 is delivered; your total was $88."),
+        ]
+    )
+    answer = run_agent(1, "grounded-one", question, session=session, llm=model)
+    assert f"Order **#{order_id}**" in answer.reply
+    assert f"**{expected_status}**" in answer.reply
+    assert "UTC" in answer.reply and "₹" in answer.reply
+    assert "#777" not in answer.reply and "$" not in answer.reply
+    assert "Live courier location is unavailable." in answer.reply
+
+
+def test_order_missing_or_foreign_records_are_not_invented(session):
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("get_order", {"order_id": 2001})),
+            _assistant("Order 2001 is delivered."),
+        ]
+    )
+    answer = run_agent(
+        1, "order-unowned", "What is the status of order #2001?", session=session, llm=model
+    )
+    assert answer.reply == "Order #2001 was not found."
+    customer = Customer(name="Empty order checks")
+    session.add(customer)
+    session.flush()
+    model = FakeLLM(
+        [_assistant(None, _tool_call("list_orders", {})), _assistant("Your order was delivered.")]
+    )
+    answer = run_agent(customer.id, "order-empty", "Where is my order?", session=session, llm=model)
+    assert answer.reply == "You have no matching orders."
+
+
+def test_order_status_does_not_replace_action_clarification_or_policy_reply(session, monkeypatch):
+    _install_stubs(monkeypatch)
+    clarification = "Which order and item was wrong?"
+    model = FakeLLM([_assistant(None, _tool_call("list_orders", {})), _assistant(clarification)])
+    result = run_agent(
+        1, "clarify", "Order was wrong. What is the next step?", session=session, llm=model
+    )
+    assert result.reply == clarification and not result.actions
+    expected = "Order 1001 is on the way. A delivery fee of Rs 40 applies."
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_orders", {})),
+            _assistant(None, _tool_call("search_docs", {"query": "delivery fee"})),
+            _assistant(expected),
+        ]
+    )
+    result = run_agent(
+        1,
+        "mixed-status-fee",
+        "Where is my order and why is there a fee?",
+        session=session,
+        llm=model,
+    )
+    assert result.reply == expected and result.sources and not result.actions
+
+
+@pytest.mark.parametrize(
+    ("question", "expected", "excluded"),
+    [
+        ("Show delivered orders.", [1004, 1005], [1001, 1002, 1003]),
+        ("What is the status of orders #1001 and #1004?", [1001, 1004], [1002, 1003, 1005]),
+    ],
+)
+def test_order_scope_is_not_broadened_by_an_unfiltered_tool(session, question, expected, excluded):
+    model = FakeLLM(
+        [_assistant(None, _tool_call("list_orders", {})), _assistant("Here are all your orders.")]
+    )
+    result = run_agent(1, "filtered-order", question, session=session, llm=model)
+    for order_id in expected:
+        assert f"#{order_id}" in result.reply
+    for order_id in excluded:
+        assert f"#{order_id}" not in result.reply
+    assert not result.actions
+
+
+def test_specific_get_cannot_misrepresent_older_order_as_latest(session, monkeypatch):
+    log = _install_stubs(monkeypatch)
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("get_order", {"order_id": 1004})),
+            _assistant("Order 1004 is your latest order."),
+        ]
+    )
+    result = run_agent(1, "latest", "Where is my latest order?", session=session, llm=model)
+    assert "Order **#1003**" in result.reply and "#1004" not in result.reply
+    assert log["list_orders"] == [1] and len(model.calls) == 2
+    assert not result.actions
+
+
+def test_latest_verification_does_not_exceed_the_tool_budget(session, monkeypatch):
+    log = _install_stubs(monkeypatch)
+    calls = [_tool_call("get_order", {"order_id": 1004}, f"read{i}") for i in range(5)]
+    model = FakeLLM([_assistant(None, *calls), _assistant("1004 is your latest.")])
+    result = run_agent(1, "latest-budget", "Where is my latest order?", session=session, llm=model)
+    assert "could not verify" in result.reply
+    assert log["list_orders"] == [] and log["create_ticket"] == []
+
+
+def test_filtered_refund_lookup_uses_only_latest_cursor_chain(session):
+    from app.services.showcase import create_fixtures
+
+    customer = Customer(name="Filtered requests")
+    session.add(customer)
+    session.flush()
+    ids = create_fixtures(session, customer.id)
+    assert orders_service.cancel_order(customer.id, ids["Demo · Dosa Corner"], session=session).ok
+    page = requests_service.list_requests(
+        customer.id, kind="refund", status="approved", limit=1, session=session
+    )
+    assert page.next_cursor
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {"kind": "refund"}, "all")),
+            _assistant(
+                None,
+                _tool_call(
+                    "list_requests",
+                    {"kind": "refund", "filter_status": "approved", "limit": 1},
+                    "first",
+                ),
+            ),
+            _assistant(
+                None,
+                _tool_call(
+                    "list_requests",
+                    {
+                        "kind": "refund",
+                        "filter_status": "approved",
+                        "cursor": page.next_cursor,
+                        "limit": 1,
+                    },
+                    "second",
+                ),
+            ),
+            _assistant("A $450 refund was paid to your bank."),
+        ]
+    )
+    result = run_agent(
+        customer.id, "filtered-refund", "Show my approved refunds.", session=session, llm=model
+    )
+    assert f"| #{ids['Demo · Bowl Kitchen']} | ₹180 | approved |" in result.reply
+    assert f"| #{ids['Demo · Dosa Corner']} | ₹230 | approved |" in result.reply
+    assert f"#{ids['Demo · Dumpling Club']}" not in result.reply
+    assert "$" not in result.reply and "There are more requests" not in result.reply
+
+
+def test_mixed_refund_lookup_fallback_keeps_ticket_detail_and_refund_rows(session):
+    ticket = tickets_service.create_ticket(1, "Check courier", session=session)
+    refund = refunds_service.request_refund(1, 1004, "cold", session=session)
+    tickets_service.add_staff_reply(ticket.id, "The courier has new directions.", session=session)
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {}, "list")),
+            _assistant(
+                None,
+                _tool_call("get_request", {"kind": "ticket", "request_id": ticket.id}, "ticket"),
+            ),
+            _assistant("Your refund of $50 has been paid."),
+        ]
+    )
+    result = run_agent(
+        1,
+        "mixed-refund-fallback",
+        "Show my refunds and latest ticket reply.",
+        session=session,
+        llm=model,
+    )
+    assert f"Refund #{refund.data['refund_id']}" in result.reply and "₹50" in result.reply
+    assert f"Ticket #{ticket.id}: open." in result.reply
+    assert "The courier has new directions." in result.reply
+    assert "No money is transferred" in result.reply and "$" not in result.reply
+
+
+def test_order_scope_preserves_found_result_when_another_requested_order_is_absent(session):
+    model = FakeLLM(
+        [_assistant(None, _tool_call("list_orders", {})), _assistant("Both orders were delivered.")]
+    )
+    result = run_agent(
+        1, "partially-found", "Show status of orders #1001 and #2001.", session=session, llm=model
+    )
+    assert "Order **#1001**" in result.reply and "**on the way**" in result.reply
+    assert "Order #2001 was not found." in result.reply
+    assert "#1002" not in result.reply and not result.actions
+
+
+def test_exact_refund_ids_do_not_get_broadened_by_model_lookup(session):
+    from app.services.showcase import create_fixtures
+
+    customer = Customer(name="Exact refund lookup")
+    session.add(customer)
+    session.flush()
+    ids = create_fixtures(session, customer.id)
+    assert orders_service.cancel_order(customer.id, ids["Demo · Dosa Corner"], session=session).ok
+    refunds = requests_service.list_requests(customer.id, kind="refund", session=session).items
+    requested = [row for row in refunds if row.order_id != ids["Demo · Dosa Corner"]]
+    excluded = next(row for row in refunds if row.order_id == ids["Demo · Dosa Corner"])
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("list_requests", {"kind": "refund"})),
+            _assistant("All refunds are approved."),
+        ]
+    )
+    answer = run_agent(
+        customer.id,
+        "exact-refund",
+        f"Show status of refunds #{requested[0].id} and #{requested[1].id}.",
+        session=session,
+        llm=model,
+    )
+    for row in requested:
+        assert f"| #{row.id} | #{row.order_id} |" in answer.reply
+    assert f"| #{excluded.id} | #{excluded.order_id} |" not in answer.reply
+    assert "pending team review" in answer.reply
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is my order?",
+        "What is the refund policy?",
+        "What is the status of my support ticket?",
+        "What is tomorrow's weather?",
+        "What happens if I create a support ticket?",
+    ],
+)
+def test_unsolicited_ticket_tool_cannot_create_a_ticket(session, question):
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("create_ticket", {"summary": "Unrequested"})),
+            _assistant("I created a ticket."),
+        ]
+    )
+    result = run_agent(1, "ticket-intent", question, session=session, llm=model)
+    assert result.actions == []
+    assert session.scalar(select(func.count(Ticket.id))) == 0
+    pending = _conversation_messages(session, 1, "ticket-intent")[-1].meta_json["pending_action"]
+    assert pending["tool"] == "create_ticket"
+    assert pending["arguments"] == {"summary": "Unrequested", "order_id": None}
+    assert "No action has been taken yet" in result.reply
+
+
+def test_ambiguous_ticket_offer_can_only_create_exact_ticket_on_confirmation(session):
+    # The initial fake provider requests ticket creation without explicit consent.
+    model = FakeLLM(
+        [
+            _assistant(
+                None, _tool_call("create_ticket", {"summary": "Courier issue", "order_id": 1002})
+            ),
+            _assistant("Can I offer a support ticket?"),
+        ]
+    )
+    first = run_agent(
+        1, "ticket-offer", "I need help with my delivery.", session=session, llm=model
+    )
+    assert not first.actions
+    assert "create a support ticket for order #1002" in first.reply
+    assert session.scalar(select(func.count(Ticket.id))) == 0
+    accepted = run_agent(
+        1,
+        "ticket-offer",
+        "Yes",
+        session=session,
+        llm=FakeLLM([]),
+        pending_action_id=first.pending_action_id,
+    )
+    ticket = session.scalar(select(Ticket))
+    assert ticket.summary == "Courier issue" and ticket.order_id == 1002
+    assert accepted.actions[0].tool == "create_ticket" and accepted.actions[0].result.ok
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "I want to speak to a human agent about my order 1002 please",
+        "Can you please open a support ticket?",
+        "Please raise a ticket about order 1002",
+        "My courier missed the entrance. Please create a support ticket.",
+    ],
+)
+def test_explicit_human_requests_allow_one_ticket_not_duplicate_tools(session, question):
+    model = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call("create_ticket", {"summary": "Help", "order_id": 1002}, "t1"),
+                _tool_call("create_ticket", {"summary": "Duplicate", "order_id": 1002}, "t2"),
+            ),
+            _assistant("Your ticket was created."),
+        ]
+    )
+    answer = run_agent(1, "explicit-ticket", question, session=session, llm=model)
+    assert len(answer.actions) == 1 and answer.actions[0].result.ok
+    tickets = list(session.scalars(select(Ticket)))
+    assert len(tickets) == 1 and tickets[0].summary == "Help"
+    assert _last_tool_payload(model)["data"]["error"] == "ticket_not_authorized"
+
+
+def test_exhaustion_never_creates_additional_ticket_after_success_or_ambiguous_batch(session):
+    explicit = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call("create_ticket", {"summary": "Requested"}, "t"),
+                *[_tool_call("list_orders", {}, f"r{i}") for i in range(5)],
+            )
+        ]
+    )
+    answer = run_agent(
+        1, "ticket-budget", "Please create a support ticket.", session=session, llm=explicit
+    )
+    assert len(answer.actions) == 1 and answer.actions[0].result.ok
+    assert session.scalar(select(func.count(Ticket.id))) == 1
+    assert "Created support ticket" in answer.reply
+    ambiguous = FakeLLM(
+        [
+            _assistant(
+                None,
+                *[
+                    _tool_call("create_ticket", {"summary": "Unrequested"}, f"t{i}")
+                    for i in range(6)
+                ],
+            )
+        ]
+    )
+    result = run_agent(
+        1, "unrequested-budget", "Show my order status.", session=session, llm=ambiguous
+    )
+    assert not result.actions
+    assert session.scalar(select(func.count(Ticket.id))) == 1
+    assert (
+        _conversation_messages(session, 1, "unrequested-budget")[-1].meta_json["pending_action"]
+        is None
+    )
+
+
+def test_declined_ticket_creation_does_not_even_propose_ticket(session):
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("create_ticket", {"summary": "Ignored decline"})),
+            _assistant("No ticket was created."),
+        ]
+    )
+    result = run_agent(
+        1, "decline-ticket", "Do not create a support ticket.", session=session, llm=model
+    )
+    assert not result.actions and session.scalar(select(func.count(Ticket.id))) == 0
+    assert (
+        _conversation_messages(session, 1, "decline-ticket")[-1].meta_json["pending_action"] is None
+    )
+
+
+def test_confirmed_never_arrived_refund_handoff_still_creates_one_ticket(session):
+    llm = FakeLLM(
+        [
+            _assistant(
+                None, _tool_call("request_refund", {"order_id": 1004, "reason": "not_arrived"})
+            ),
+            _assistant("Confirm this report?"),
+        ]
+    )
+    result = run_agent(1, "confirmed-handoff", "My order never arrived.", session=session, llm=llm)
+    assert not result.actions and session.scalar(select(func.count(Ticket.id))) == 0
+    confirmed = run_agent(
+        1,
+        "confirmed-handoff",
+        "Yes",
+        session=session,
+        llm=FakeLLM([]),
+        pending_action_id=result.pending_action_id,
+    )
+    assert confirmed.actions[0].result.data["handoff"] is True
+    assert session.scalar(select(func.count(Ticket.id))) == 1
+    assert session.scalar(select(func.count(Refund.id))) == 0
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        "Your refund of Rs 999 has been paid to your bank account. I created ticket #999.",
+        "I have opened support ticket #999.",
+        "Order #1003 was cancelled.",
+        "Your refund has been approved.",
+        "Ticket #999 has been created.",
+        "I've created support ticket #999.",
+        "**Refund approved.**",
+    ],
+)
+def test_model_without_authoritative_tools_cannot_claim_action_success(session, bad_reply):
+    answer = run_agent(
+        1,
+        "unverified-write",
+        "Can you check my account?",
+        session=session,
+        llm=FakeLLM([_assistant(bad_reply)]),
+    )
+    assert "I have not confirmed any new" in answer.reply
+    assert "#999" not in answer.reply and "Rs 999" not in answer.reply
+    assert answer.actions == []
+    assert session.scalar(select(func.count(Ticket.id))) == 0
+    assert session.scalar(select(func.count(Refund.id))) == 0
+    assert session.get(Order, 1003).status.value == "placed"
+
+
+def test_failed_mutation_uses_real_failure_instead_of_model_success(session, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("fake service failure")
+
+    _install_stubs(monkeypatch, ticket_fn=fail)
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("create_ticket", {"summary": "Help"})),
+            _assistant("I have created support ticket #999 for you."),
+        ]
+    )
+    result = run_agent(1, "failed-action", "Create a support ticket", session=session, llm=model)
+    assert len(result.actions) == 1 and not result.actions[0].result.ok
+    assert result.reply == result.actions[0].result.message
+    assert "#999" not in result.reply and session.scalar(select(func.count(Ticket.id))) == 0
+
+
+def test_successful_mutation_does_not_invent_a_second_action(session):
+    model = FakeLLM(
+        [
+            _assistant(None, _tool_call("create_ticket", {"summary": "Help"})),
+            _assistant("I created support tickets #999 and #998 and paid your $450 refund."),
+        ]
+    )
+    result = run_agent(1, "actual-action", "Create a support ticket", session=session, llm=model)
+    assert len(result.actions) == 1 and result.actions[0].result.ok
+    assert result.reply == result.actions[0].result.message
+    assert "#999" not in result.reply and "$" not in result.reply
+    assert session.scalar(select(func.count(Ticket.id))) == 1
+    assert session.scalar(select(func.count(Refund.id))) == 0
+
+
+def test_completed_ticket_and_pending_cancellation_are_described_separately(session):
+    model = FakeLLM(
+        [
+            _assistant(
+                None,
+                _tool_call("create_ticket", {"summary": "Help"}, "t"),
+                _tool_call("cancel_order", {"order_id": 1003}, "c"),
+            ),
+            _assistant("Both actions succeeded."),
+        ]
+    )
+    answer = run_agent(
+        1,
+        "mixed-action",
+        "Please create a support ticket and cancel order 1003.",
+        session=session,
+        llm=model,
+    )
+    assert "Created support ticket" in answer.reply
+    assert "Please confirm: cancel order #1003" in answer.reply
+    assert "The proposed action has not been taken yet." in answer.reply
+    assert len(answer.actions) == 1 and answer.actions[0].result.ok
+    assert session.get(Order, 1003).status.value == "placed"

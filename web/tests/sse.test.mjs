@@ -231,24 +231,20 @@ test('SSE cancels reader on early protocol error and releases lock', async () =>
   assert.equal(tracked.state.released, true);
 });
 
-test('streamChat handles HTTP error before stream as non-ambiguous and non-SSE 200 as ambiguous', async () => {
-  const busyApi = createApi(async () =>
-    new Response(JSON.stringify({ detail: 'Busy right now' }), {
-      status: 503,
-      headers: {
-        'Content-Type': 'application/json',
-        'Retry-After': '20',
-      },
-    })
-  );
-  await assert.rejects(() => busyApi.streamChat('conv-1', 'Hi'), (error) => {
-    assert.ok(error instanceof ApiError);
-    assert.equal(error.status, 503);
-    assert.equal(error.retryAfter, 20);
-    assert.equal(error.ambiguous, false);
-    assert.equal(error.message, 'Busy right now');
-    return true;
-  });
+test('streamChat treats gateway errors as ambiguous but definite client errors as rejected', async () => {
+  for (const status of [401, 403, 422, 502, 503, 504]) {
+    const api = createApi(async () => new Response(JSON.stringify({ detail: 'Status response' }), {
+      status, headers: { 'Content-Type': 'application/json', 'Retry-After': '20' },
+    }));
+    await assert.rejects(() => api.streamChat('conv-1', 'Hi'), error => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, status);
+      assert.equal(error.retryAfter, 20);
+      assert.equal(error.ambiguous, [502,503,504].includes(status));
+      assert.equal(error.message, 'Status response');
+      return true;
+    });
+  }
 
   const wrongTypeApi = createApi(async () =>
     new Response(JSON.stringify(sampleChatResult), {
@@ -287,3 +283,28 @@ test('streamChat honors valid committed result even if stream errors after resul
   const result = await consumeChatSseResponse(response);
   assert.deepEqual(result, sampleChatResult);
 });
+
+test('chat transports send displayed pending ID separately and preserve returned proposal', async () => {
+  const requests = [];
+  const proposal = { reply: 'Please confirm cancellation of order #1003.', sources: [], actions: [], pending_action_id: 17 };
+  const api = createApi(async (url, options) => {
+    requests.push(JSON.parse(options.body));
+    return url.endsWith('/stream') ? sseResponse([sseFrame('result', proposal)])
+      : new Response(JSON.stringify(proposal), { headers: {'Content-Type':'application/json'} });
+  });
+  assert.equal((await api.sendChat('binding', 'Yes', {pendingActionId: 9})).pending_action_id, 17);
+  assert.equal((await api.streamChat('binding', 'No', {pendingActionId: 11})).pending_action_id, 17);
+  assert.deepEqual(requests, [
+    {conversation_id:'binding', message:'Yes', pending_action_id:9},
+    {conversation_id:'binding', message:'No', pending_action_id:11},
+  ]);
+});
+
+for (const id of [0, -1, true, '2', 1.5, {}]) {
+  test('committed stream rejects malformed pending ID ' + JSON.stringify(id), async () => {
+    const api = createApi(async () => sseResponse([sseFrame('result', {
+      reply:'Confirm?', sources:[], actions:[], pending_action_id:id,
+    })]));
+    await assert.rejects(() => api.streamChat('binding', 'Cancel order'), error => error.ambiguous === true);
+  });
+}

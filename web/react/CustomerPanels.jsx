@@ -24,7 +24,7 @@ function expired(error, onExpired) {
   return true;
 }
 function Stamp({ at }) { return <time dateTime={at} title="Shown in your local time">{formatDateTime(at)}</time>; }
-function Summary({ row, detail = false, titleRef, children }) {
+function Summary({ row, detail = false, titleRef }) {
   const title = (row.kind === 'refund' ? 'Refund' : 'Ticket') + ' #' + row.id;
   return <article className="request-card">
     <div className="request-card__top"><h3 tabIndex={detail ? -1 : undefined} ref={titleRef}>{title}</h3>
@@ -32,7 +32,7 @@ function Summary({ row, detail = false, titleRef, children }) {
     <p className="muted">{row.order_id ? `Order #${row.order_id}` : 'General support'}</p>
     {row.amount != null && <p className="request-amount">{formatRs(row.amount)}</p>}
     <p>{row.kind !== 'refund' ? row.reason : row.reason === 'cancelled' ? 'Order cancelled' : refundReasonLabel(row.reason)}</p>
-    <Stamp at={row.created_at}/>{children}
+    <Stamp at={row.created_at}/>
     {!detail && <a className="request-detail-link" href={href(row.kind, row.id)}>View {title.toLowerCase()}</a>}
   </article>;
 }
@@ -47,7 +47,7 @@ function History({ row }) {
   </section>;
 }
 
-function Requests({ api, onExpired, refreshKey, active, draftStore, setDraftActive, reread }) {
+function Requests({ api, onExpired, refreshKey, active, replyStore, onReplySettled, replyRefresh, setDraftActive, reread }) {
   const live = useLive(), listSeq = useRef(0), detailSeq = useRef(0);
   const [kind, setKind] = useState(''), [status, setStatus] = useState('');
   const [hash, setHash] = useState(() => window.location.hash);
@@ -58,7 +58,7 @@ function Requests({ api, onExpired, refreshKey, active, draftStore, setDraftActi
   const [detailFailure, setDetailFailure] = useState(''), [detailRevision, setDetailRevision] = useState(0);
   const [listRevision, setListRevision] = useState(0);
   const [, setDraftVersion] = useState(0), [, setSubmitVersion] = useState(0);
-  const pending = useRef(new Set()), errors = useRef(new Map());
+  const { values: draftStore, pending, errors } = replyStore;
   const title = useRef(null), list = useRef(null), detailTitle = useRef(null), retry = useRef(null);
   const focusLink = useRef(-1), focusRoute = useRef(window.location.hash), suppressFocus = useRef(false);
   const draft = current?.kind === 'ticket' ? draftStore.get(current.id) || '' : '';
@@ -114,15 +114,16 @@ function Requests({ api, onExpired, refreshKey, active, draftStore, setDraftActi
     const selected = route(hash), seq = ++detailSeq.current;
     if (!active || !selected) { setItem(null); setDetailFailure(''); setDetailBusy(false); return; }
     setDetailBusy(true); setDetailFailure('');
+    // A snapshot started before an uncertain write settled is not proof of its outcome.
+    const failure = errors.get(selected.id);
     api.getRequest(selected.kind, selected.id).then(result => {
       if (!live.current || seq !== detailSeq.current) return;
-      const failure = errors.current.get(selected.id);
-      if (result.kind === 'ticket' && failure?.hold) {
+      if (result.kind === 'ticket' && failure?.hold && failure === errors.get(selected.id)) {
         const recorded = result.replies.some(reply => reply.id > failure.lastId && reply.author_type === 'customer' && reply.body === failure.text);
         if (recorded) {
           if (draftStore.get(selected.id)?.trim() === failure.text) draftStore.delete(selected.id);
-          errors.current.delete(selected.id);
-        } else errors.current.set(selected.id, { message: 'Thread refreshed. Check the replies before sending again.' });
+          errors.delete(selected.id);
+        } else errors.set(selected.id, { message: 'Thread refreshed. Check the replies before sending again.' });
       }
       setItem(result);
     }).catch(error => {
@@ -130,7 +131,7 @@ function Requests({ api, onExpired, refreshKey, active, draftStore, setDraftActi
       setItem(null); setDetailFailure(error.status === 404 ? 'This request is unavailable.' : 'Could not load your requests. Please try again.');
     }).finally(() => { if (live.current && seq === detailSeq.current) setDetailBusy(false); });
     return () => { detailSeq.current++; };
-  }, [active, api, hash, detailRevision, reread, refreshKey, live, onExpired, draftStore]);
+  }, [active, api, hash, detailRevision, reread, refreshKey, replyRefresh, live, onExpired, draftStore, errors]);
 
   function filter(nextKind, nextStatus) {
     setKind(nextKind); setStatus(nextKind && nextStatus && !filters[nextKind].includes(nextStatus) ? '' : nextStatus);
@@ -143,22 +144,27 @@ function Requests({ api, onExpired, refreshKey, active, draftStore, setDraftActi
   async function reply(event) {
     event.preventDefault();
     const id = current?.id, text = draft.trim();
-    if (!id || current.kind !== 'ticket' || !text || pending.current.has(id) || errors.current.get(id)?.hold || !live.current) return;
-    pending.current.add(id); errors.current.delete(id); setSubmitVersion(n => n + 1);
+    if (!id || current.kind !== 'ticket' || !text || pending.has(id) || errors.get(id)?.hold || !live.current) return;
+    const lastId = Math.max(0, ...(detail?.replies ?? []).map(r => r.id));
+    pending.add(id); errors.delete(id); setSubmitVersion(n => n + 1);
+    let committed = false;
     try {
       await api.replyToTicket(id, text);
-      if (!live.current) return;
-      if (draftStore.get(id)?.trim() === text) updateDraft(id, '');
-      if (window.location.hash === href('ticket', id)) setDetailRevision(n => n + 1);
+      committed = true;
+      if (draftStore.get(id)?.trim() === text) draftStore.delete(id);
     } catch (error) {
-      if (!live.current || expired(error, onExpired)) return;
-      errors.current.set(id, error.ambiguous ? {
-        message: 'Delivery could not be confirmed. Refresh the thread before sending again.', hold: true, text,
-        lastId: Math.max(0, ...(detail?.replies ?? []).map(r => r.id))
+      if (error instanceof ApiError && error.status === 401) {
+        if (live.current) expired(error, onExpired);
+        return;
+      }
+      errors.set(id, error.ambiguous ? {
+        message: 'Delivery could not be confirmed. Refresh the thread before sending again.', hold: true, text, lastId,
       } : { message: 'Could not send your reply. Please try again.' });
     } finally {
-      pending.current.delete(id);
-      if (live.current) setSubmitVersion(n => n + 1);
+      // The original mount may have expired; settle the captured customer store,
+      // retaining the retry lock and outcome for the next mount of that customer.
+      pending.delete(id);
+      onReplySettled(replyStore, committed);
     }
   }
   const failure = current ? detailFailure : listFailure?.message;
@@ -166,13 +172,16 @@ function Requests({ api, onExpired, refreshKey, active, draftStore, setDraftActi
     'Loading requests…' : `${rows.length} request${rows.length === 1 ? '' : 's'} shown. Times are local.`;
   return <section id="requests" className="requests-workspace" aria-labelledby="requests-title">
     <div className="requests-header"><div><h2 id="requests-title" ref={title} tabIndex={-1}>Refunds &amp; support tickets</h2>
-      <p className="muted">Refund records are simulated, not bank payments.</p></div>
-      <div className="request-filters" aria-label="Request filters">
-        <label><span className="sr-only">Request type</span><select id="requests-kind" disabled={!active} value={kind} onChange={e => filter(e.target.value, status)}>
-          <option value="">All types</option><option value="refund">Refunds</option><option value="ticket">Support tickets</option></select></label>
-        <label><span className="sr-only">Status</span><select id="requests-filter-status" disabled={!active} value={status} onChange={e => filter(kind, e.target.value)}>
-          <option value="">All statuses</option>{Object.entries(statuses).map(([k,v]) =>
-            <option key={k} value={k} disabled={Boolean(kind && !filters[kind].includes(k))}>{v}</option>)}</select></label>
+      {current?.kind !== 'ticket' && <p className="muted">Refund records are simulated, not bank payments.</p>}</div>
+      <div className="request-filters" aria-label={current ? 'Request actions' : 'Request filters'}>
+        {current ? <a id="requests-back" className={button} href="#requests" hidden={!active}>
+          <span aria-hidden="true">←</span> Back to list</a> : <>
+          <label><span className="sr-only">Request type</span><select id="requests-kind" disabled={!active} value={kind} onChange={e => filter(e.target.value, status)}>
+            <option value="">All types</option><option value="refund">Refunds</option><option value="ticket">Support tickets</option></select></label>
+          <label><span className="sr-only">Status</span><select id="requests-filter-status" disabled={!active} value={status} onChange={e => filter(kind, e.target.value)}>
+            <option value="">All statuses</option>{Object.entries(statuses).map(([k,v]) =>
+              <option key={k} value={k} disabled={Boolean(kind && !filters[kind].includes(k))}>{v}</option>)}</select></label>
+        </>}
         <button id="requests-refresh" className={button} disabled={!active || listBusy || detailBusy} onClick={() => {
           setListRevision(n => n+1); setDetailRevision(n => n+1);
         }}>Refresh</button></div></div>
@@ -180,25 +189,27 @@ function Requests({ api, onExpired, refreshKey, active, draftStore, setDraftActi
     <p id="requests-error" className="feedback feedback--error" role="alert" hidden={!failure}>{failure}</p>
     <button id="requests-retry" className={button} hidden={!failure} ref={retry} onClick={() =>
       current ? setDetailRevision(n=>n+1) : void loadList(listFailure?.cursor)}>Try again</button>
-    <a id="requests-back" className={button} href="#requests" hidden={!active || !current}><span aria-hidden="true">←</span> Back to list</a>
     <div id="requests-list" className="requests-list" aria-busy={listBusy} hidden={active && Boolean(current)} ref={list}>
       {rows.map(row => <Summary key={href(row.kind,row.id)} row={row}/>)}
       {active && !rows.length && !listBusy && !listFailure && <p className="placeholder">{kind || status ? 'No requests match these filters.' :
         'No requests yet. Use chat or request a refund.'}</p>}</div>
     <div id="request-detail" aria-busy={detailBusy} hidden={!active || !current}>
       {!detail && detailBusy && <p className="placeholder">Loading request…</p>}
-      {detail && <div className="request-detail-grid"><Summary row={detail} detail titleRef={detailTitle}>
-        {detail.kind === 'ticket' && <><h4>Replies</h4><p className="muted">Private staff notes are never shown here.</p>
+      {detail && <div className={'request-detail-grid' + (detail.kind === 'ticket' ? ' request-detail-grid--ticket' : '')}>
+        <Summary row={detail} detail titleRef={detailTitle}/>
+        {detail.kind === 'ticket' && <section className="request-thread" aria-labelledby="request-replies-title">
+          <h4 id="request-replies-title">Replies</h4><p className="muted">Private staff notes are never shown here.</p>
           {detail.replies?.length ? <ol aria-label="Ticket replies" className="request-timeline">{detail.replies.map(r =>
             <li key={r.id}><p className="request-event-status">{r.author_type === 'staff' ? 'Support team' : 'You'}</p><p>{r.body}</p><Stamp at={r.created_at}/></li>)}</ol> :
             <p className="muted">No replies yet.</p>}
           <form className="request-reply" noValidate onSubmit={reply}>
             <label htmlFor={`request-reply-ticket-${detail.id}`}>Reply to support</label>
-            <textarea id={`request-reply-ticket-${detail.id}`} name="body" rows={2} maxLength={4000} placeholder="Write a reply to support…"
-              value={draft} onChange={e => updateDraft(detail.id, e.target.value)} disabled={pending.current.has(detail.id)}/>
-            <button type="submit" className="button button--primary button--compact" disabled={pending.current.has(detail.id) || Boolean(errors.current.get(detail.id)?.hold)}>Send reply</button>
-            <p role="alert" className="feedback feedback--error" hidden={!errors.current.has(detail.id)}>{errors.current.get(detail.id)?.message}</p>
-          </form></>}</Summary><History row={detail}/></div>}</div>
+            <textarea id={`request-reply-ticket-${detail.id}`} name="body" rows={3} maxLength={4000} placeholder="Write a reply to support…"
+              value={draft} onChange={e => updateDraft(detail.id, e.target.value)} disabled={pending.has(detail.id)}/>
+            <button type="submit" className="button button--primary button--compact" disabled={pending.has(detail.id) || Boolean(errors.get(detail.id)?.hold)}>Send reply</button>
+            <p role="alert" className="feedback feedback--error" hidden={!errors.has(detail.id)}>{errors.get(detail.id)?.message}</p>
+          </form></section>}
+        <History row={detail}/></div>}</div>
     <button id="requests-more" className={button} hidden={!active || Boolean(current) || !cursor} disabled={listBusy} onClick={() => void loadList(cursor)}>Load more requests</button>
   </section>;
 }
@@ -287,20 +298,25 @@ function Notifications({ api, onExpired, active, updatesOpen, setUnreadCount, dr
       hidden={!state.cursor} onClick={()=>void load('more')}>Load older updates</button>
   </section>;
 }
-function AccountPanels({ active, hasCustomer, draftStore, ...props }) {
+function AccountPanels({ active, hasCustomer, replyStore, ...props }) {
   const [draftActive,setDraftActive] = useState(false), [reread,setReread] = useState(0);
   return <><Notifications {...props} active={hasCustomer} draftActive={draftActive} onSameRoute={()=>setReread(n=>n+1)}/>
-    <Requests {...props} active={active} draftStore={draftStore} setDraftActive={setDraftActive} reread={reread}/></>;
+    <Requests {...props} active={active} replyStore={replyStore} setDraftActive={setDraftActive} reread={reread}/></>;
 }
 export default function CustomerPanels({ auth, epoch, clearDraft, setUpdatesOpen, setUnreadCount, ...props }) {
   const customer = auth?.customer?.id ?? null;
-  // Drafts are in-memory only. Only the same reauthenticated customer can see them.
-  const store = useRef({ owner: customer, values: new Map() });
-  if ((customer != null && customer !== store.current.owner) || (clearDraft && store.current.values.size)) {
-    store.current = { owner: customer, values: new Map() };
+  // Drafts and their submission guards are memory-only, scoped to this customer.
+  const store = useRef(null);
+  if (!store.current || (customer != null && customer !== store.current.owner) || (clearDraft && store.current.owner !== null)) {
+    store.current = { owner: customer, values: new Map(), pending: new Set(), errors: new Map() };
   }
+  const [replyChange, setReplyChange] = useState({ refresh: 0 });
+  const onReplySettled = useCallback((source, committed) => {
+    // Ignore late completions for a logged-out or different account.
+    if (store.current === source) setReplyChange(old => ({ refresh: old.refresh + Number(committed) }));
+  }, []);
   useLayoutEffect(() => { setUnreadCount(0); setUpdatesOpen(false); }, [customer, epoch, setUnreadCount, setUpdatesOpen]);
   return <AccountPanels key={`${epoch}:${Boolean(auth?.authenticated)}:${customer}`} {...props}
     active={Boolean(auth?.authenticated && customer != null)} hasCustomer={Boolean(auth?.authenticated && customer != null)}
-    draftStore={store.current.values} setUnreadCount={setUnreadCount}/>;
+    replyStore={store.current} onReplySettled={onReplySettled} replyRefresh={replyChange.refresh} setUnreadCount={setUnreadCount}/>;
 }

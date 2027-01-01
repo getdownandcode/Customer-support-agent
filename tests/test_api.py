@@ -54,8 +54,11 @@ def client(monkeypatch, engine, session) -> Iterator[TestClient]:
         yield client
 
 
-def send(client, message, conversation="api-test"):
-    return client.post("/api/chat", json={"conversation_id": conversation, "message": message})
+def send(client, message, conversation="api-test", *, pending_action_id=None):
+    payload = {"conversation_id": conversation, "message": message}
+    if pending_action_id is not None:
+        payload["pending_action_id"] = pending_action_id
+    return client.post("/api/chat", json=payload)
 
 
 def test_orders_use_server_customer_and_newest_first(client):
@@ -118,7 +121,7 @@ def test_confirmation_is_a_separate_persisted_turn(client, monkeypatch, engine, 
         pytest.fail("Stored confirmations and denials must not construct an LLM client")
 
     monkeypatch.setattr(loop, "OpenAICompatibleClient", unavailable_provider)
-    response = send(client, decision)
+    response = send(client, decision, pending_action_id=proposal["pending_action_id"])
     assert response.status_code == 200
     with Session(engine) as db:
         assert db.get(Order, 1003).status == expected
@@ -138,8 +141,13 @@ def test_pending_refund_admin_decision_and_stale_refresh(client, monkeypatch, en
             {"content": "Please confirm."},
         ),
     )
-    assert send(client, "The Rs 450 item in order 1004 was wrong").status_code == 200
-    assert send(client, "Yes").json()["actions"][0]["result"]["data"]["amount"] == 450
+    proposal = send(client, "The Rs 450 item in order 1004 was wrong").json()
+    assert (
+        send(client, "Yes", pending_action_id=proposal["pending_action_id"]).json()["actions"][0][
+            "result"
+        ]["data"]["amount"]
+        == 450
+    )
     pending = client.get("/api/admin/refunds").json()
     assert len(pending) == 1 and pending[0]["amount"] == 450
     path = f"/api/admin/refunds/{pending[0]['id']}"
@@ -160,8 +168,10 @@ def test_handoff_appears_in_admin_tickets(client, monkeypatch):
             call("request_refund", order_id=1001, reason="not_arrived"), {"content": "Confirm?"}
         ),
     )
-    send(client, "Order 1001 never arrived")
-    result = send(client, "haan").json()["actions"][0]["result"]
+    proposal = send(client, "Order 1001 never arrived").json()
+    result = send(client, "haan", pending_action_id=proposal["pending_action_id"]).json()[
+        "actions"
+    ][0]["result"]
     assert result["data"]["handoff"] is True
     tickets = client.get("/api/admin/tickets").json()
     assert len(tickets) == 1
@@ -178,8 +188,10 @@ def test_other_customers_order_cannot_be_read_or_mutated(client, monkeypatch, en
             {"content": "Confirm?"},
         ),
     )
-    send(client, "Show and cancel order 2001")
-    result = send(client, "Yes").json()["actions"][0]["result"]
+    proposal = send(client, "Show and cancel order 2001").json()
+    result = send(client, "Yes", pending_action_id=proposal["pending_action_id"]).json()["actions"][
+        0
+    ]["result"]
     assert result["ok"] is False
     with Session(engine) as db:
         assert db.get(Order, 2001).status == OrderStatus.DELIVERED
@@ -296,3 +308,90 @@ def test_keyless_startup_does_not_call_embedding_api(monkeypatch, engine):
     monkeypatch.setattr(main, "ingest_policies", unexpected)
     with TestClient(main.create_app()) as client:
         assert client.get("/health").status_code == 200
+
+
+def test_legacy_stale_two_tab_yes_cannot_execute_replacement(client, monkeypatch, engine):
+    """Tab A displays cancellation; tab B replaces it with a different refund."""
+    model = ScriptedLLM(
+        call("cancel_order", order_id=1003),
+        {"content": "Confirm cancellation"},
+        call("request_refund", order_id=1004, reason="cold"),
+        {"content": "Confirm refund"},
+    )
+    monkeypatch.setattr(loop, "OpenAICompatibleClient", lambda: model)
+    tab_a = send(client, "Cancel order 1003").json()
+    tab_b = send(client, "Actually refund order 1004 for cold food").json()
+    assert "#1003" in tab_a["reply"] and "#1004" in tab_b["reply"]
+    result = send(client, "Yes").json()  # Old clients cannot prove which prompt was displayed.
+    assert result["actions"] == []
+    with Session(engine) as db:
+        assert db.get(Order, 1003).status == OrderStatus.PLACED
+        assert db.scalar(select(func.count()).select_from(Refund)) == 0
+
+
+@pytest.mark.parametrize("decision", ["Yes", "No"])
+def test_stale_decision_reproposes_without_executing_or_clearing_new_request(
+    client, monkeypatch, engine, decision
+):
+    model = ScriptedLLM(
+        call("cancel_order", order_id=1003),
+        {"content": "Confirm cancellation"},
+        call("request_refund", order_id=1004, reason="cold"),
+        {"content": "Confirm refund"},
+    )
+    monkeypatch.setattr(loop, "OpenAICompatibleClient", lambda: model)
+    tab_a = send(client, "Cancel order 1003").json()
+    tab_b = send(client, "Refund order 1004 for cold food instead").json()
+    assert tab_a["pending_action_id"] != tab_b["pending_action_id"]
+    monkeypatch.setattr(
+        loop, "OpenAICompatibleClient", lambda: pytest.fail("Decision called model")
+    )
+    stale = send(client, decision, pending_action_id=tab_a["pending_action_id"]).json()
+    assert stale["actions"] == []
+    assert "No changes were made" in stale["reply"]
+    assert "#1004" in stale["reply"] and "#1003" not in stale["reply"]
+    history = client.get("/api/chat/api-test").json()
+    current = history[-1]["meta_json"]["pending_action"]
+    assert current["tool"] == "request_refund"
+    assert current["arguments"] == {"order_id": 1004, "reason": "cold", "item_ids": []}
+    assert stale["pending_action_id"] == current["proposed_at_message_id"] == history[-1]["id"]
+    with Session(engine) as db:
+        assert db.get(Order, 1003).status == OrderStatus.PLACED
+        assert db.scalar(select(func.count()).select_from(Refund)) == 0
+    # The re-presented proposal needs a second, explicit decision. It is never auto-submitted.
+    confirmed = send(client, "Yes", pending_action_id=stale["pending_action_id"]).json()
+    assert confirmed["pending_action_id"] is None
+    assert confirmed["actions"][0]["result"]["data"]["order_id"] == 1004
+    replay = send(client, "Yes", pending_action_id=stale["pending_action_id"]).json()
+    assert replay["actions"] == [] and replay["pending_action_id"] is None
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(Refund)) == 1
+
+
+def test_proposal_id_is_scoped_to_conversation_not_just_an_order(client, monkeypatch, engine):
+    monkeypatch.setattr(
+        loop,
+        "OpenAICompatibleClient",
+        lambda: ScriptedLLM(
+            call("cancel_order", order_id=1003),
+            {"content": "Confirm"},
+        ),
+    )
+    first = send(client, "Cancel 1003", "first").json()
+    second = send(client, "Cancel 1003", "second").json()
+    monkeypatch.setattr(
+        loop, "OpenAICompatibleClient", lambda: pytest.fail("Decision called model")
+    )
+    result = send(client, "Yes", "second", pending_action_id=first["pending_action_id"]).json()
+    assert result["actions"] == [] and result["pending_action_id"] != second["pending_action_id"]
+    with Session(engine) as db:
+        assert db.get(Order, 1003).status == OrderStatus.PLACED
+        assert db.scalar(select(func.count()).select_from(Refund)) == 0
+
+
+@pytest.mark.parametrize("bad_id", [0, -1, True, "2", 1.5, {}, []])
+def test_chat_rejects_malformed_pending_id_before_agent(client, monkeypatch, bad_id):
+    monkeypatch.setattr(
+        loop, "OpenAICompatibleClient", lambda: pytest.fail("Malformed ID called model")
+    )
+    assert send(client, "Yes", pending_action_id=bad_id).status_code == 422
