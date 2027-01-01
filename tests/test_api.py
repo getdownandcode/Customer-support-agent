@@ -189,10 +189,12 @@ def test_other_customers_order_cannot_be_read_or_mutated(client, monkeypatch, en
         ),
     )
     proposal = send(client, "Show and cancel order 2001").json()
-    result = send(client, "Yes", pending_action_id=proposal["pending_action_id"]).json()["actions"][
-        0
-    ]["result"]
-    assert result["ok"] is False
+    assert proposal["pending_action_id"] is None
+    assert proposal["actions"] == []
+    assert "not found" in proposal["reply"].lower()
+    # A forged or stale decision cannot execute a foreign order either.
+    result = send(client, "Yes", pending_action_id=424242).json()
+    assert result["actions"] == [] and result["pending_action_id"] is None
     with Session(engine) as db:
         assert db.get(Order, 2001).status == OrderStatus.DELIVERED
         assert db.scalar(select(func.count()).select_from(Refund)) == 0
