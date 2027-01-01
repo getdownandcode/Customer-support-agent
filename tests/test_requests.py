@@ -350,3 +350,13 @@ def test_tracking_read_is_bound_to_bootstrapped_session(client, monkeypatch, eng
         assert client.get(path, headers=headers).status_code == 401
     fresh = client.get("/api/requests", headers={"X-CSRF-Token": csrf_b})
     assert fresh.status_code == 200 and fresh.json()["items"][0]["reason"] == "B only"
+
+
+def test_ticket_close_preserves_unflushed_summary(session):
+    ticket = create_ticket(1, "Original", session=session)
+    session.commit()
+    ticket.summary = "Updated by caller"
+    with session.no_autoflush:
+        assert close_ticket(ticket.id, session=session).ok
+    assert ticket.summary == "Updated by caller"
+    assert get_request(1, "ticket", ticket.id, session=session).reason == "Updated by caller"

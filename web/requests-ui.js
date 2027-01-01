@@ -22,6 +22,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   const retry = doc.getElementById('requests-retry');
   const back = doc.getElementById('requests-back');
   let active = false;
+  let authEpoch = 0;
   let listEpoch = 0;
   let detailEpoch = 0;
   let cursor = null;
@@ -40,7 +41,10 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   }
 
   function setError(error, again, view) {
-    if (error instanceof ApiError && error.status === 401) { onSessionExpired(); return; }
+    if (error instanceof ApiError && error.status === 401) {
+      if (error.sessionExpired !== false) onSessionExpired();
+      return;
+    }
     errors[view] = {
       message: error.status === 404 ? 'This request is unavailable.' :
         'Could not load your requests. Please try again.',
@@ -88,6 +92,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
   async function load({ append = false } = {}) {
     if (!active) return;
     const epoch = ++listEpoch;
+    const sessionEpoch = authEpoch;
     const next = append ? cursor : null;
     clearError('list');
     refresh.disabled = true;
@@ -116,6 +121,11 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
         newCard?.querySelectorAll('a')[0]?.focus();
       }
     } catch (error) {
+      if (active && sessionEpoch === authEpoch && error instanceof ApiError &&
+          error.status === 401 && error.sessionExpired !== false) {
+        onSessionExpired();
+        return;
+      }
       if (!active || epoch !== listEpoch) return;
       listStatus = '';
       setError(error, () => load({ append }), 'list');
@@ -133,6 +143,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     focus = focus || Boolean(selected?.kind === kind && selected?.id === id && selected.focusPending);
     selected = { kind, id, focusPending: focus };
     const epoch = ++detailEpoch;
+    const sessionEpoch = authEpoch;
     clearError('detail');
     list.hidden = true;
     more.hidden = true;
@@ -146,6 +157,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       const card = summary(request);
       const detailHeading = card.querySelectorAll('h3')[0];
       detailHeading.setAttribute('tabindex', '-1');
+      detailHeading.setAttribute('id', `requests/${kind}/${id}`);
       card.appendChild(node('h4', 'Request history'));
       if (request.legacy_history) card.appendChild(node('p',
         'Limited history: this request predates tracking. Earlier changes and their times are unavailable.',
@@ -164,6 +176,11 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
       if (focus) detailHeading.focus();
       selected.focusPending = false;
     } catch (error) {
+      if (active && sessionEpoch === authEpoch && error instanceof ApiError &&
+          error.status === 401 && error.sessionExpired !== false) {
+        onSessionExpired();
+        return;
+      }
       if (!active || epoch !== detailEpoch) return;
       replaceChildren(doc, detail, []);
       setError(error, () => open(kind, id), 'detail');
@@ -219,6 +236,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
 
   return {
     async start(hash) {
+      authEpoch += 1;
       active = true;
       filterKind.disabled = false;
       filterStatus.disabled = false;
@@ -229,6 +247,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     navigate,
     refresh: refreshRequests,
     clear() {
+      authEpoch += 1;
       active = false;
       listEpoch += 1;
       detailEpoch += 1;

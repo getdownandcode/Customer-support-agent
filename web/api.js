@@ -617,7 +617,9 @@ async function requestJson(
 
   if (!response.ok) {
     const error = parseHttpErrorBody(text, response.status, response.headers);
-    if (error.status === 401 && typeof onUnauthorized === 'function') onUnauthorized();
+    if (error.status === 401 && typeof onUnauthorized === 'function') {
+      error.sessionExpired = onUnauthorized() === true;
+    }
     throw error;
   }
 
@@ -677,7 +679,11 @@ export function createApi(fetchImpl, baseUrl = '') {
     const generation = authGeneration;
     return requestJson(fetchImpl, url(path), {
       ...options, csrfToken,
-      onUnauthorized: () => { if (generation === authGeneration) clearAuth(); },
+      onUnauthorized: () => {
+        if (generation !== authGeneration) return false;
+        clearAuth();
+        return true;
+      },
     });
   };
 

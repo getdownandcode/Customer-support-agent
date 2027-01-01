@@ -319,3 +319,15 @@ test('refresh preserves pending detail navigation focus and filter hash preserve
   await page.ui.navigate('#requests');
   assert.equal(page.el('requests-title').focusCount, 0);
 });
+
+test('current-session 401 clears cached requests even after Back supersedes detail', async () => {
+  const late = createDeferred();
+  const page = setup({ async getRequest() { return late.promise; } });
+  await page.ui.start();
+  const opening = page.ui.navigate('#requests/refund/4');
+  await page.ui.navigate('');
+  late.reject(new ApiError('Expired', { status: 401 }));
+  await opening;
+  assert.equal(page.expired, 1);
+  assert.equal(page.el('requests-list').textContent, '');
+});

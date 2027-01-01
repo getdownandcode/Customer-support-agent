@@ -30,11 +30,11 @@ creation time without invented review/closure events.
 
 ## Validation on 2027-01-01
 
-- PostgreSQL: **507 passed**, including a representative 0004 upgrade/downgrade,
+- PostgreSQL: **510 passed**, including a representative 0004 upgrade/downgrade,
   preservation, privacy, ownership, equal-timestamp pagination, rollback,
   confirmation replay and concurrent-review event checks.
-- SQLite: **469 passed, 38 PostgreSQL-only skips**.
-- Web: **95 passed**, including real controller history links and mocked tracking
+- SQLite: **471 passed, 39 PostgreSQL-only skips**.
+- Web: **104 passed**, including real controller history links and mocked tracking
   pagination, timeline, literal XSS, retry, focus, expiry and stale-response checks.
 - Ruff lint/format, whitespace and Compose configuration passed.
 - `docker compose up --build -d --wait` succeeded with the existing 256 MiB app
@@ -56,6 +56,13 @@ were fixed: session-generation guards, separate error/retry states, Back/deep-li
 focus, public database snapshots, cross-tab session binding and logout lifecycle
 guards. Targeted regressions cover those paths. Final re-review and CI results
 are recorded on the PR.
+
+The final model review also identified a pre-existing QB-001 cross-tab logout
+cookie race: an older successful logout response can delete a cookie installed by
+a newer sign-in in another tab. This is outside the QB-003 diff and is not changed
+by this ticket. It needs a separate authentication contract review. Ticket-specific
+follow-ups addressed current-session 401 cleanup after navigation, same-link native
+anchors, filter focus and preserving injected edits during ticket closure.
 
 ## Release
 

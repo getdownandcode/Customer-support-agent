@@ -72,7 +72,7 @@ let composerEnabled = false;
 
 const requestsUi = createRequestsUi(document, {
   api, onSessionExpired: handleSessionExpired,
-  onNavigate: (hash) => { window.location.hash = hash; },
+  onNavigate: (hash) => { window.history.replaceState(null, '', hash); },
 });
 
 const refundUi = createRefundUi(document, {
