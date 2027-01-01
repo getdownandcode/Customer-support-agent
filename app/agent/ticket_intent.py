@@ -18,7 +18,7 @@ _DIRECT = re.compile(
     rf"(?:connect|transfer|put) me (?:through )?(?:to|with) {_HUMAN}|"
     rf"escalate (?:this|my issue) to {_HUMAN})"
     r"|^i (?:need|want|would like) (?:a (?:new )?)?"
-    r"(?:ticket|support ticket|human agent|help from a human)\b"
+    r"(?:ticket|support ticket|human(?: agent)?|help from a human)\b"
 )
 _DECLINED = re.compile(
     r"\b(?:do not|don['’]t|never|without) (?:please )?(?:create|open|raise|file|submit)\b"

@@ -517,9 +517,11 @@ def test_chat_handoff_links_originating_conversation(client, monkeypatch, engine
     ticket_id = response.json()["actions"][0]["result"]["data"]["ticket_id"]
     detail = client.get(f"/api/admin/support/tickets/{ticket_id}").json()
     assert detail["origin_conversation_id"] == "handoff-conv" and not detail["legacy_context"]
+    reply = response.json()["reply"]
+    assert f"#{ticket_id}" in reply
     assert [message["content"] for message in detail["conversation_messages"]] == [
         "I need a human",
-        "Done",
+        reply,
     ]
 
 
