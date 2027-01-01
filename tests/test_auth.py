@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import main
@@ -43,6 +43,9 @@ from app.services.auth import (
     build_oidc_client,
     create_auth_session,
     hash_token,
+    resolve_auth_session,
+    revoke_session,
+    verify_csrf_token,
 )
 from app.services.identity import provision_identity, set_staff_access
 
@@ -242,6 +245,50 @@ def _session_cookie(engine, *, issuer: str, subject: str, customer_id: int, staf
         )
         raw_token, auth_session = create_auth_session(identity.id, session=db, ttl_seconds=3600)
         return raw_token, auth_session.csrf_token, auth_session.id
+
+
+def test_session_context_uses_one_narrow_query_and_live_identity(session, engine, reference_time):
+    identity = provision_identity(ISSUER, "context", customer_id=1, staff=True, session=session)
+    token, auth_session = create_auth_session(
+        identity.id, session=session, ttl_seconds=60, now=reference_time
+    )
+    session.commit()
+    # An already cached ORM role must not hide a live change in the database.
+    session.execute(
+        update(Identity)
+        .where(Identity.id == identity.id)
+        .values(role=IdentityRole.CUSTOMER)
+        .execution_options(synchronize_session=False)
+    )
+    assert identity.role == IdentityRole.STAFF
+    columns = []
+
+    def capture(_conn, cursor, _statement, _parameters, _context, _executemany):
+        columns.append(tuple(column[0] for column in cursor.description))
+
+    event.listen(engine, "after_cursor_execute", capture)
+    try:
+        resolved = resolve_auth_session(token, session=session, now=reference_time)
+    finally:
+        event.remove(engine, "after_cursor_execute", capture)
+
+    assert columns == [
+        ("session_id", "csrf_token", "identity_id", "role", "customer_id", "customer_name")
+    ]
+    assert resolved is not None and resolved.authenticated and not resolved.is_staff
+    assert resolved.role == IdentityRole.CUSTOMER
+    assert resolved.session_id == auth_session.id
+    assert resolved.identity_id == identity.id
+    assert resolved.customer_id == 1
+    assert resolved.customer_name == session.get(Customer, 1).name
+    assert verify_csrf_token(resolved, auth_session.csrf_token)
+    assert not verify_csrf_token(resolved, "wrong")
+    assert (
+        resolve_auth_session(token, session=session, now=reference_time + timedelta(seconds=60))
+        is None
+    )
+    assert revoke_session(auth_session.id, session=session, now=reference_time)
+    assert resolve_auth_session(token, session=session, now=reference_time) is None
 
 
 def test_auth_me_contract_for_anonymous_local_demo_and_misconfigured(monkeypatch, engine, session):
@@ -458,7 +505,7 @@ def test_session_fixation_expiry_and_logout_csrf(hosted_client, provider, engine
     )
     cookie_name = get_settings().session_cookie_name()
     hosted_client.cookies.set(cookie_name, old_raw)
-    assert hosted_client.get("/api/orders").status_code == 200
+    assert hosted_client.get("/api/orders", headers={"X-CSRF-Token": old_csrf}).status_code == 200
 
     # Logging in rotates to a brand-new session and revokes the pre-existing session.
     callback, _ = _login_as(hosted_client, provider, sub="new-sub", name="Fresh")
@@ -479,7 +526,10 @@ def test_session_fixation_expiry_and_logout_csrf(hosted_client, provider, engine
     assert (
         hosted_client.post("/api/auth/logout", headers={"X-CSRF-Token": "wrong"}).status_code == 403
     )
-    assert hosted_client.get("/api/orders").status_code == 200
+    assert (
+        hosted_client.get("/api/orders", headers={"X-CSRF-Token": new_me["csrf_token"]}).status_code
+        == 200
+    )
 
     # Valid CSRF revokes the session and clears cookie.
     new_session_header = next(
@@ -575,7 +625,9 @@ def test_two_customer_isolation_across_json_history_and_sse(hosted_client, monke
             ).status_code
             == 200
         )
-        orders_a = client_a.get("/api/orders?customer_id=2", headers={"X-Customer-Id": "2"}).json()
+        orders_a = client_a.get(
+            "/api/orders?customer_id=2", headers={"X-Customer-Id": "2", "X-CSRF-Token": csrf_a}
+        ).json()
         assert {o["customer_id"] for o in orders_a} == {1}
 
     # Customer B cannot see A's orders, history, or order 1003 via JSON or SSE.
@@ -599,9 +651,11 @@ def test_two_customer_isolation_across_json_history_and_sse(hosted_client, monke
     )
     with TestClient(hosted_client.app, base_url=BASE_URL) as client_b:
         client_b.cookies.set(cookie_name, token_b)
-        orders_b = client_b.get("/api/orders?customer_id=1", headers={"X-Customer-Id": "1"}).json()
+        orders_b = client_b.get(
+            "/api/orders?customer_id=1", headers={"X-Customer-Id": "1", "X-CSRF-Token": csrf_b}
+        ).json()
         assert {o["id"] for o in orders_b} == {2001}
-        assert client_b.get("/api/chat/shared-conv").json() == []
+        assert client_b.get("/api/chat/shared-conv", headers={"X-CSRF-Token": csrf_b}).json() == []
 
         sse = client_b.post(
             "/api/chat/stream?customer_id=1",
@@ -686,7 +740,8 @@ def test_null_byte_path_rejected_and_live_staff_revocation_takes_effect_immediat
     assert hosted_client.get("/admin.html").status_code == 403
     assert hosted_client.get("/admin.js").status_code == 403
     # Customer endpoints remain accessible for that same customer session.
-    assert hosted_client.get("/api/orders").status_code == 200
+    headers = {"X-CSRF-Token": hosted_client.get("/api/auth/me").json()["csrf_token"]}
+    assert hosted_client.get("/api/orders", headers=headers).status_code == 200
 
 
 def test_migration_0003_upgrades_from_0002_preserving_data(engine):
@@ -744,5 +799,25 @@ def test_auth_transactions_run_outside_async_event_loop(hosted_client, provider,
     )
     callback, _ = _login_as(hosted_client, provider, sub="worker-transactions")
     assert callback.status_code == 303
-    assert hosted_client.get("/api/orders").status_code == 200
+    headers = {"X-CSRF-Token": hosted_client.get("/api/auth/me").json()["csrf_token"]}
+    assert hosted_client.get("/api/orders", headers=headers).status_code == 200
     assert set(called) == {"store_login_state", "consume_login_state", "resolve_identity", "guard"}
+
+
+@pytest.mark.parametrize("path", ["/api/orders", "/api/chat/shared-conv"])
+def test_tab_bound_reads_reject_a_previous_customer_session(hosted_client, engine, path):
+    cookie = get_settings().session_cookie_name()
+    _, prior_csrf, _ = _session_cookie(engine, issuer=ISSUER, subject="tab-a", customer_id=1)
+    current, current_csrf, _ = _session_cookie(
+        engine, issuer=ISSUER, subject="tab-b", customer_id=2
+    )
+    hosted_client.cookies.set(cookie, current)
+    for headers in ({}, {"X-CSRF-Token": prior_csrf}):
+        blocked = hosted_client.get(path, headers=headers)
+        assert blocked.status_code == 401 and "no-store" in blocked.headers["cache-control"]
+        assert blocked.json() == {"detail": "Session changed. Refresh your session."}
+    own = hosted_client.get(path, headers={"X-CSRF-Token": current_csrf})
+    assert own.status_code == 200 and "no-store" in own.headers["cache-control"]
+    assert (
+        ([o["id"] for o in own.json()] == [2001]) if path == "/api/orders" else (own.json() == [])
+    )

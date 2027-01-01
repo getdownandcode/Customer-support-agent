@@ -29,7 +29,7 @@ There are no remaining approved feature tickets.
 - Review every commit/diff, fix findings, and pass relevant tests and CI before
   merge. Only the reviewed merge to `main` should trigger **Production** deployment.
   Optional previews use separate data; never deploy a feature branch to Production.
-- Stay on Vercel Hobby. Keep hosted chat/embedding APIs and the small plain-JS app;
+- Stay on Vercel Hobby. Keep hosted chat/embedding APIs and the small React/JavaScript app;
   no local models or extra always-running services on the 8 GB Mac.
 - Runtime storage is PostgreSQL with pgvector. SQLite remains a test adapter.
   Schema changes need versioned migrations, a representative PostgreSQL upgrade

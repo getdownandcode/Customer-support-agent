@@ -206,8 +206,8 @@ def claim_ticket(
             update(Ticket)
             .where(Ticket.id == ticket_id, Ticket.assigned_at.is_(None))
             .values(assigned_identity_id=staff_identity_id, assigned_at=now)
-            .returning(Ticket.id)
-        ).scalar_one_or_none()
+            .returning(Ticket.id, Ticket.assigned_identity_id, Ticket.assigned_at)
+        ).one_or_none()
         if claimed is None:
             current = db.execute(
                 select(Ticket.id, Ticket.assigned_identity_id).where(Ticket.id == ticket_id)
@@ -223,17 +223,13 @@ def claim_ticket(
                     "assigned_identity_id": current.assigned_identity_id,
                 },
             )
-        ticket = db.get(Ticket, ticket_id)
-        ticket.assigned_identity_id = staff_identity_id
-        ticket.assigned_at = now
-        db.flush()
         return Result(
             ok=True,
-            message=f"Ticket #{ticket.id} assigned.",
+            message=f"Ticket #{claimed.id} assigned.",
             data={
-                "ticket_id": ticket.id,
-                "assigned_identity_id": ticket.assigned_identity_id,
-                "assigned_at": ticket.assigned_at.isoformat(),
+                "ticket_id": claimed.id,
+                "assigned_identity_id": claimed.assigned_identity_id,
+                "assigned_at": claimed.assigned_at.isoformat(),
             },
         )
 
@@ -388,6 +384,21 @@ def _summary_from_row(row, viewer_identity_id: int | None) -> StaffTicketSummary
     )
 
 
+def _staff_ticket_select():
+    return select(
+        Ticket.id,
+        Ticket.customer_id,
+        Customer.name.label("customer_name"),
+        Ticket.order_id,
+        Ticket.summary,
+        Ticket.status,
+        Ticket.created_at,
+        Ticket.origin_conversation_id,
+        Ticket.assigned_identity_id,
+        Ticket.assigned_at,
+    ).join(Customer, Customer.id == Ticket.customer_id)
+
+
 def list_staff_inbox(
     *,
     status: str = "open",
@@ -406,18 +417,7 @@ def list_staff_inbox(
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("Limit must be between 1 and 200.")
     with session_scope(session) as db:
-        stmt = select(
-            Ticket.id,
-            Ticket.customer_id,
-            Customer.name.label("customer_name"),
-            Ticket.order_id,
-            Ticket.summary,
-            Ticket.status,
-            Ticket.created_at,
-            Ticket.origin_conversation_id,
-            Ticket.assigned_identity_id,
-            Ticket.assigned_at,
-        ).join(Customer, Customer.id == Ticket.customer_id)
+        stmt = _staff_ticket_select()
         if status != "all":
             stmt = stmt.where(Ticket.status == TicketStatus(status))
         if assignment == "unassigned":
@@ -453,22 +453,7 @@ def get_staff_ticket(
     if not _is_valid_id(ticket_id):
         raise TicketNotFoundError("Ticket not found.")
     with session_scope(session) as db:
-        row = db.execute(
-            select(
-                Ticket.id,
-                Ticket.customer_id,
-                Customer.name.label("customer_name"),
-                Ticket.order_id,
-                Ticket.summary,
-                Ticket.status,
-                Ticket.created_at,
-                Ticket.origin_conversation_id,
-                Ticket.assigned_identity_id,
-                Ticket.assigned_at,
-            )
-            .join(Customer, Customer.id == Ticket.customer_id)
-            .where(Ticket.id == ticket_id)
-        ).one_or_none()
+        row = db.execute(_staff_ticket_select().where(Ticket.id == ticket_id)).one_or_none()
         if row is None:
             raise TicketNotFoundError("Ticket not found.")
 
@@ -495,7 +480,12 @@ def get_staff_ticket(
             ]
 
         thread = [
-            TicketMessageOut.model_validate(message)
+            TicketMessageOut.model_validate(message).model_copy(
+                update={
+                    "authored_by_me": viewer_identity_id is not None
+                    and message.author_staff_id == viewer_identity_id
+                }
+            )
             for message in db.scalars(
                 select(TicketMessage)
                 .where(TicketMessage.ticket_id == row.id)
@@ -509,17 +499,3 @@ def get_staff_ticket(
             conversation_messages=conversation,
             thread=thread,
         )
-
-
-def public_replies(ticket_id: int, *, session: Session | None = None) -> list[PublicTicketReply]:
-    """Return only public replies; private notes are never selected."""
-    with session_scope(session) as db:
-        rows = db.scalars(
-            select(TicketMessage)
-            .where(
-                TicketMessage.ticket_id == ticket_id,
-                TicketMessage.visibility == "public",
-            )
-            .order_by(TicketMessage.id.asc())
-        )
-        return [PublicTicketReply.model_validate(row) for row in rows]

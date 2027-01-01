@@ -85,7 +85,8 @@ to the orchestrator instead of editing files outside their ownership.
   cannot grant confirmation, change its arguments or synthesize an earlier user turn.
   Reject/clear pending actions on denial or replacement. Preserve state over reloads.
 - Count each individual attempted tool execution toward the five-call limit, including
-  invalid tools and tool errors. Exhaustion creates one ticket and ends the turn.
+  invalid tools and tool errors. Legacy mixed/mutating exhaustion creates one ticket;
+  purely read-only request lookups instead stop with a continuation hint and no ticket.
 - Tool errors return `Result` to the model. Enforce the budget even for parallel
   tool-call batches. Unsupported policies offer a ticket; off-topic requests are declined.
 - Ground citations in actual retrieved chunks; do not trust model-invented source metadata.
@@ -105,7 +106,7 @@ to the orchestrator instead of editing files outside their ownership.
   The UI checks HTTP status and renders all content as text, never unsanitized HTML.
 - UI owns a stable conversation ID in localStorage, reloads server history, prevents
   duplicate submissions, refreshes orders after actions, and implements loading/error states.
-- UI uses plain HTML/CSS/JS with local assets. Add a runnable mock API check under
+- UI uses React JavaScript built with Vite and local assets. Add a runnable mock API check under
   `web/` without requiring real backend endpoints. Do not edit backend files.
 
 ## Identity mapping (QB-001 part 1)

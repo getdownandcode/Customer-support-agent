@@ -84,6 +84,7 @@ class TicketMessageOut(BaseModel):
     ticket_id: int
     author_type: Literal["staff", "customer"]
     author_staff_id: int | None
+    authored_by_me: bool = False
     visibility: Literal["public", "private"]
     body: str
     created_at: datetime

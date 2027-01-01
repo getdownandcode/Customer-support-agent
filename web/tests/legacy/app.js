@@ -1,4 +1,4 @@
-import { ApiError, createApi } from './api.js';
+import { ApiError, createApi } from '../../api.js';
 import { createAuthUi } from './auth-ui.js';
 import {
   clearConversationId,
@@ -6,9 +6,9 @@ import {
   createSingleFlight,
   getOrCreateConversationId,
   reconcileRecoveredHistory,
-} from './core.js';
-import { createEl, replaceChildren } from './dom.js';
-import { renderMarkdown } from './markdown.js';
+} from '../../core.js';
+import { createEl, replaceChildren } from '../../dom.js';
+import { renderMarkdown } from '../../markdown.js';
 import { createNotificationsUi } from './notifications-ui.js';
 import { createRefundUi } from './refund-ui.js';
 import { createRequestsUi, requestHref } from './requests-ui.js';
@@ -20,7 +20,7 @@ import {
   messageView,
   orderStatusLabel,
   sanitizeStatusMessage,
-} from './view-models.js';
+} from '../../view-models.js';
 
 function getLocalStorage() {
   try {

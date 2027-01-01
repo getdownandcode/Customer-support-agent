@@ -53,14 +53,12 @@ def _result_response(result: Result) -> Result:
 def inbox(
     auth: StaffDep,
     session: SessionDep,
-    response: Response,
     status: Literal["open", "closed", "all"] = "open",
     assignment: Literal["all", "unassigned", "mine"] = "all",
     order_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
     customer_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
     before_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
 ) -> list[StaffTicketSummary]:
-    response.headers.update(NO_STORE_HEADERS)
     return list_staff_inbox(
         status=status,
         assignment=assignment,
@@ -77,9 +75,7 @@ def detail(
     ticket_id: TicketId,
     auth: StaffDep,
     session: SessionDep,
-    response: Response,
 ) -> StaffTicketDetail:
-    response.headers.update(NO_STORE_HEADERS)
     try:
         return get_staff_ticket(ticket_id, viewer_identity_id=auth.identity_id, session=session)
     except TicketNotFoundError:

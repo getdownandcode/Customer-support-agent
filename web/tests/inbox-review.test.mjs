@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInboxUi } from '../inbox-ui.js';
+import { createInboxUi } from './legacy/inbox-ui.js';
 import { createFakeDocument, createDeferred } from './fake_dom.mjs';
 const detail = id => ({ id, summary: 'Help', status: 'open', customer_id: 1, customer_name: 'A',
  order_id: null, created_at: '2027-01-01T00:00:00Z', assigned_at: null,

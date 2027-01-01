@@ -27,6 +27,14 @@ function malformed({ status = 0, ambiguous = false } = {}) {
   return new ApiError('The server sent an unexpected response.', { status, ambiguous });
 }
 
+// A successful HTTP status may mean a write was committed even if its body is unusable.
+function parseCommitted(value, parse) {
+  try { return parse(value); }
+  catch (cause) { throw new ApiError('The server sent an unexpected response.', {
+    status: 200, ambiguous: true, cause,
+  }); }
+}
+
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -104,15 +112,7 @@ export function parseSource(value, options) {
 
 export function parseAction(value, options) {
   const action = requireObject(value, options);
-  const result = requireObject(action.result, options);
-  return {
-    tool: requireString(action.tool, options),
-    result: {
-      ok: requireBoolean(result.ok, options),
-      message: requireString(result.message, options),
-      data: requireObject(result.data, options),
-    },
-  };
+  return { tool: requireString(action.tool, options), result: parseResult(action.result, options) };
 }
 
 function requireBoolean(value, options) {
@@ -120,12 +120,12 @@ function requireBoolean(value, options) {
   return value;
 }
 
-export function parseResult(value) {
-  const result = requireObject(value);
+export function parseResult(value, options) {
+  const result = requireObject(value, options);
   return {
-    ok: requireBoolean(result.ok),
-    message: requireString(result.message),
-    data: requireObject(result.data),
+    ok: requireBoolean(result.ok, options),
+    message: requireString(result.message, options),
+    data: requireObject(result.data, options),
   };
 }
 
@@ -260,6 +260,7 @@ function parseTicketMessage(value) {
     ticket_id: requireInteger(message.ticket_id, { min: 1 }),
     author_staff_id: message.author_staff_id === null ?
       null : requireInteger(message.author_staff_id, { min: 1 }),
+    authored_by_me: message.authored_by_me === true,
     visibility: requireOneOf(message.visibility, new Set(['public', 'private'])),
   };
 }
@@ -728,11 +729,7 @@ export function parseRequestDetail(value) {
         created_at: requireString(event.created_at) };
     }),
     replies: row.replies === undefined ? [] :
-      requireArray(row.replies).map((reply) => {
-        const parsed = parseTicketReply(reply);
-        if (parsed.author_type !== 'staff' && parsed.author_type !== 'customer') throw malformed();
-        return parsed;
-      }) };
+      requireArray(row.replies).map(parseTicketReply) };
 }
 
 export function createApi(fetchImpl, baseUrl = '') {
@@ -754,6 +751,26 @@ export function createApi(fetchImpl, baseUrl = '') {
       },
     });
   };
+
+  function staffTicketPath(id, suffix = '') {
+    if (!Number.isSafeInteger(id) || id < 1) throw malformed();
+    return `/api/admin/support/tickets/${id}${suffix}`;
+  }
+  async function ticketCommand(id, suffix, body) {
+    const data = await json(staffTicketPath(id, suffix), { method: 'POST', cache: 'no-store', body });
+    return parseResult(data);
+  }
+
+  // An intermediary can time out after the ticket write committed. Unlike validation
+  // or authorization failures, an upstream error is not evidence of a rollback.
+  async function postTicketMessage(path, body, parse) {
+    try {
+      return parseCommitted(await json(path, { method: 'POST', cache: 'no-store', body: { body } }), parse);
+    } catch (e) {
+      if (e instanceof ApiError && [502, 503, 504].includes(e.status)) e.ambiguous = true;
+      throw e;
+    }
+  }
 
   return {
     clearAuth,
@@ -777,8 +794,19 @@ export function createApi(fetchImpl, baseUrl = '') {
       return result;
     },
 
+    async getShowcase() {
+      const row = requireObject(await json('/api/orders/showcase', { cache: 'no-store', bindSession: true }));
+      return { eligible: requireBoolean(row.eligible) };
+    },
+
+    async loadShowcase() {
+      const row = requireObject(await json('/api/orders/showcase', { method: 'POST', cache: 'no-store' }));
+      if (row.ok !== true) throw malformed({ ambiguous: true });
+      return { ok: true };
+    },
+
     async listOrders() {
-      return parseOrderList(await json('/api/orders'));
+      return parseOrderList(await json('/api/orders', { cache: 'no-store', bindSession: true }));
     },
 
     async listNotifications({ cursor = null } = {}) {
@@ -818,10 +846,7 @@ export function createApi(fetchImpl, baseUrl = '') {
 
     async replyToTicket(ticketId, body) {
       if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      const reply = await json(`/api/requests/ticket/${ticketId}/replies`, {
-        method: 'POST', cache: 'no-store', body: { body },
-      });
-      return parseTicketReply(reply);
+      return postTicketMessage(`/api/requests/ticket/${ticketId}/replies`, body, parseTicketReply);
     },
 
     async previewRefund({ order_id, reason, item_ids }) {
@@ -834,18 +859,12 @@ export function createApi(fetchImpl, baseUrl = '') {
       const data = await json('/api/refunds/confirm', {
         method: 'POST', cache: 'no-store', body: { proposal_token: proposalToken },
       });
-      try {
-        return parseRefundConfirm(data);
-      } catch (cause) {
-        throw new ApiError('The server sent an unexpected response.', {
-          status: 200, ambiguous: true, cause,
-        });
-      }
+      return parseCommitted(data, parseRefundConfirm);
     },
 
     async getHistory(conversationId) {
       const path = `/api/chat/${encodeURIComponent(conversationId)}`;
-      return parseMessageList(await json(path));
+      return parseMessageList(await json(path, { cache: 'no-store', bindSession: true }));
     },
 
     async sendChat(conversationId, message) {
@@ -933,59 +952,26 @@ export function createApi(fetchImpl, baseUrl = '') {
     },
 
     async getInboxTicket(ticketId) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      return parseInboxTicketDetail(await json(`/api/admin/support/tickets/${ticketId}`, { cache: 'no-store' }));
+      return parseInboxTicketDetail(await json(staffTicketPath(ticketId), { cache: 'no-store' }));
     },
 
-    async claimTicket(ticketId) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/claim`, {
-        method: 'POST', cache: 'no-store',
-      }));
-    },
-
+    claimTicket(ticketId) { return ticketCommand(ticketId, '/claim'); },
+    resolveTicket(ticketId) { return ticketCommand(ticketId, '/resolve'); },
+    reopenTicket(ticketId) { return ticketCommand(ticketId, '/reopen'); },
     async assignTicket(ticketId, identityId) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1 || !Number.isSafeInteger(identityId) || identityId < 1) {
-        throw malformed();
-      }
-      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/assign`, {
-        method: 'POST', cache: 'no-store', body: { identity_id: identityId },
-      }));
+      if (!Number.isSafeInteger(identityId) || identityId < 1) throw malformed();
+      return ticketCommand(ticketId, '/assign', { identity_id: identityId });
     },
 
     async replyTicket(ticketId, body) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/replies`, {
-        method: 'POST', cache: 'no-store', body: { body },
-      }));
+      return postTicketMessage(staffTicketPath(ticketId, '/replies'), body, parseResult);
     },
-
     async noteTicket(ticketId, body) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/notes`, {
-        method: 'POST', cache: 'no-store', body: { body },
-      }));
-    },
-
-    async resolveTicket(ticketId) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/resolve`, {
-        method: 'POST', cache: 'no-store',
-      }));
-    },
-
-    async reopenTicket(ticketId) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      return parseResult(await json(`/api/admin/support/tickets/${ticketId}/reopen`, {
-        method: 'POST', cache: 'no-store',
-      }));
+      return postTicketMessage(staffTicketPath(ticketId, '/notes'), body, parseResult);
     },
 
     async summarizeTicket(ticketId) {
-      if (!Number.isSafeInteger(ticketId) || ticketId < 1) throw malformed();
-      const data = requireObject(await json(`/api/admin/support/tickets/${ticketId}/summary`, {
-        method: 'POST', cache: 'no-store',
-      }));
+      const data = requireObject(await json(staffTicketPath(ticketId, '/summary'), { method: 'POST', cache: 'no-store' }));
       return {
         summary: requireString(data.summary),
         generated: requireBoolean(data.generated),

@@ -576,6 +576,7 @@ def run_agent(
         proposed_pending: tuple[str, dict[str, Any]] | None = None
         attempted_calls = 0
         exhausted = False
+        request_lookups_only = True
         reply = ""
         llm_client = llm if llm is not None else OpenAICompatibleClient()
 
@@ -596,6 +597,10 @@ def run_agent(
                 _normalize_tool_call_for_history(call, f"call_{attempted_calls + idx + 1}")
                 for idx, call in enumerate(raw_tool_calls)
             ]
+            request_lookups_only = request_lookups_only and all(
+                call["function"]["name"] in {"list_requests", "get_request"}
+                for call in normalized_calls
+            )
             llm_messages.append(
                 {
                     "role": "assistant",
@@ -642,6 +647,13 @@ def run_agent(
 
             if exhausted:
                 proposed_pending = None
+                if request_lookups_only:
+                    reply = (
+                        "I couldn’t finish checking your requests in one turn. "
+                        "No refund or ticket was created or changed. Give me a specific refund "
+                        "or ticket number, or open Refunds & support tickets to see the list."
+                    )
+                    break
                 ticket_action, reply = _create_exhaustion_ticket(
                     customer_id,
                     cleaned_message,

@@ -172,25 +172,15 @@ export async function submitRefundDecision({ api, refundId, decision, refresh })
   }
 
   const refreshed = await refreshSucceeded(refresh);
-  const refreshFailed = !refreshed;
-  const refreshMessage = refreshFailed ? REFRESH_FAILED_MESSAGE : '';
-  if (!result.ok) {
-    const base = result.message || `Refund #${refundId} was not updated.`;
-    return {
-      ok: false,
-      stale: false,
-      refreshed,
-      refreshFailed,
-      refreshMessage,
-      message: refreshFailed ? `${base} ${REFRESH_FAILED_MESSAGE}` : base,
-    };
-  }
+  const refreshMessage = refreshed ? '' : REFRESH_FAILED_MESSAGE;
+  const ok = Boolean(result.ok);
+  const base = result.message || (ok ? `Refund #${refundId} updated.` : `Refund #${refundId} was not updated.`);
   return {
-    ok: true,
+    ok,
     stale: false,
     refreshed,
-    refreshFailed,
+    refreshFailed: !refreshed,
     refreshMessage,
-    message: result.message || `Refund #${refundId} updated.`,
+    message: !ok && refreshMessage ? `${base} ${refreshMessage}` : base,
   };
 }

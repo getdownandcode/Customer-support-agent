@@ -1,8 +1,8 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 
-from app.api.dependencies import AuthDep, CustomerDep, SessionDep, require_csrf
+from app.api.dependencies import CustomerDep, SessionDep, require_csrf, require_tracking_session
 from app.schemas import (
     CustomerReplyRequest,
     PublicTicketReply,
@@ -11,7 +11,7 @@ from app.schemas import (
     RequestPage,
     RequestStatus,
 )
-from app.services.auth import NO_STORE_HEADERS, verify_csrf_token
+from app.services.auth import NO_STORE_HEADERS
 from app.services.requests import (
     InvalidCursorError,
     RequestNotFoundError,
@@ -19,13 +19,6 @@ from app.services.requests import (
     list_requests,
 )
 from app.services.tickets import TicketNotFoundError, add_customer_reply
-
-
-def require_tracking_session(request: Request, auth: AuthDep) -> None:
-    # Bind reads to the session bootstrapped by this tab, including after cookie changes elsewhere.
-    if not verify_csrf_token(auth, request.headers.get("x-csrf-token")):
-        raise HTTPException(401, "Session changed. Refresh your session.", headers=NO_STORE_HEADERS)
-
 
 router = APIRouter(
     prefix="/api/requests", tags=["requests"], dependencies=[Depends(require_tracking_session)]

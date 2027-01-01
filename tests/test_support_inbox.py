@@ -5,7 +5,7 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session
 
 from app import main
@@ -118,6 +118,31 @@ def test_handoff_linkage_is_customer_scoped_and_legacy_stays_labeled(session):
     assert get_staff_ticket(foreign_link.id, session=session).legacy_context
 
 
+def test_successful_claim_returns_stored_fields_in_one_statement(session, engine):
+    ticket_id = create_ticket(1, "Please follow up", session=session).id
+    session.commit()
+    session.expunge_all()  # A fresh HTTP request does not have the ticket in its identity map.
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement.split(None, 1)[0].upper())
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        result = claim_ticket(ticket_id, session=session)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    assert statements == ["UPDATE"]
+    assert result.ok
+    stored = session.get(Ticket, ticket_id)
+    assert result.data == {
+        "ticket_id": ticket_id,
+        "assigned_identity_id": None,
+        "assigned_at": stored.assigned_at.isoformat(),
+    }
+
+
 def test_claim_conflict_replies_notes_privacy_and_reopen_events(session):
     t1 = provision_identity(
         "https://id.example", "staff-1", customer_id=1, staff=True, session=session
@@ -158,6 +183,11 @@ def test_claim_conflict_replies_notes_privacy_and_reopen_events(session):
     assert "SECRET" not in detail.model_dump_json()
     staff_detail = get_staff_ticket(ticket.id, viewer_identity_id=t2.id, session=session)
     assert [m.visibility for m in staff_detail.thread] == ["public", "private", "public"]
+    assert [m.authored_by_me for m in staff_detail.thread] == [True, True, False]
+    for viewer_id in [t1.id, None]:
+        other_view = get_staff_ticket(ticket.id, viewer_identity_id=viewer_id, session=session)
+        assert not any(m.authored_by_me for m in other_view.thread)
+    assert "authored_by_me" not in detail.model_dump_json()
     assert staff_detail.assigned_to_me is True
     assert session.scalar(select(func.count()).select_from(Message)) == messages_before
 

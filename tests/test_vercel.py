@@ -412,7 +412,10 @@ def test_prepare_validation_requires_oidc_and_rejects_local_demo_mode(hosted, mo
         prepare_vercel.validate_settings(get_settings(), check_only=False)
 
 
-@pytest.mark.parametrize("damage", ["old_revision", "missing_auth_table"])
+@pytest.mark.parametrize(
+    "damage",
+    ["old_revision", "auth_login_states", "ticket_messages", "notifications", "inbox_column"],
+)
 def test_readiness_rejects_incomplete_schema_without_writing(engine, damage):
     from alembic import command
     from alembic.config import Config
@@ -427,12 +430,17 @@ def test_readiness_rejects_incomplete_schema_without_writing(engine, damage):
             cfg.attributes["connection"] = connection
             command.downgrade(cfg, "0003_auth_sessions")
         else:
-            # Deliberately keep the head stamp but remove an empty required auth table.
+            # Deliberately leave the head stamp unchanged while removing a required object.
             schema = (connection.get_execution_options().get("schema_translate_map") or {}).get(
                 None
             )
-            table = f'"{schema}".auth_login_states' if schema else "auth_login_states"
-            connection.execute(text(f"DROP TABLE {table}"))
+            prefix = f'"{schema}".' if schema else ""
+            if damage == "inbox_column":
+                connection.execute(
+                    text(f"ALTER TABLE {prefix}tickets RENAME COLUMN assigned_at TO x")
+                )
+            else:
+                connection.execute(text(f"DROP TABLE {prefix}{damage}"))
     with Session(engine) as session:
         with pytest.raises(prepare_vercel.PreparationError, match="schema is missing or outdated"):
             prepare_vercel.check_database(session)

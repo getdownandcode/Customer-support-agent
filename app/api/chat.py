@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Path
 from sqlalchemy import select
 
 from app.agent.loop import run_agent
-from app.api.dependencies import CustomerDep, SessionDep, require_csrf
+from app.api.dependencies import CustomerDep, SessionDep, require_csrf, require_tracking_session
 from app.api.stream import chat_stream
 from app.models import Message
 from app.schemas import ChatRequest, ChatResponse, MessageOut
@@ -23,7 +23,7 @@ def stream(body: ChatRequest, customer_id: CustomerDep):
     return chat_stream(body, customer_id)
 
 
-@router.get("/{conversation_id}")
+@router.get("/{conversation_id}", dependencies=[Depends(require_tracking_session)])
 def history(
     conversation_id: ConversationId, customer_id: CustomerDep, session: SessionDep
 ) -> list[MessageOut]:

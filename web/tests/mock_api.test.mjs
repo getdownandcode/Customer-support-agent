@@ -13,7 +13,7 @@ import {
   submitRefundDecision,
 } from '../core.js';
 import { createEl, replaceChildren } from '../dom.js';
-import { actionView, formatRs, messageView, orderStatusLabel, sanitizeStatusMessage } from '../view-models.js';
+import { actionView, formatDateTime, formatRs, messageView, orderStatusLabel, sanitizeStatusMessage } from '../view-models.js';
 import { FakeDocument } from './fake_dom.mjs';
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -475,6 +475,23 @@ test('admin lists parse pending refunds and open tickets', async () => {
   await assert.rejects(() => emptyTickets.listOpenTickets(), /Tickets down/);
 });
 
+test('staff commands reject invalid IDs before sending and preserve bodyless vs JSON commands', async () => {
+  const fetch = mockFetch(() => jsonResponse(sampleResult));
+  const api = createApi(fetch);
+  for (const id of [0, -1, '7', Number.MAX_SAFE_INTEGER + 1]) {
+    for (const method of ['getInboxTicket', 'claimTicket', 'resolveTicket', 'reopenTicket', 'replyTicket', 'noteTicket', 'summarizeTicket']) {
+      await assert.rejects(() => api[method](id), /unexpected response/);
+    }
+    await assert.rejects(() => api.assignTicket(id, 7), /unexpected response/);
+    await assert.rejects(() => api.assignTicket(7, id), /unexpected response/);
+  }
+  assert.equal(fetch.calls.length, 0);
+  for (const method of ['claimTicket', 'resolveTicket', 'reopenTicket']) await api[method](7);
+  await api.assignTicket(7, 9);
+  assert.deepEqual(fetch.calls.map(({ options }) => options.body), [undefined, undefined, undefined, '{"identity_id":9}']);
+  assert.ok(fetch.calls.every(({ options }) => options.method === 'POST' && options.cache === 'no-store'));
+});
+
 test('admin approve and reject send exact decision payloads', async () => {
   for (const decision of ['approved', 'rejected']) {
     const fetchImpl = mockFetch(() => jsonResponse(sampleResult));
@@ -664,8 +681,13 @@ test('recovery rejects unrelated replies, concurrent turns and changed history p
 });
 
 test('pages include exact sample questions, local assets and accessible live regions', async () => {
-  const indexHtml = await readFile(path.join(webRoot, 'index.html'), 'utf8');
-  const adminHtml = await readFile(path.join(webRoot, 'admin.html'), 'utf8');
+  const entry = await readFile(path.join(webRoot, 'index.html'), 'utf8');
+  assert.match(entry, /src="\.\/react\/customer\.jsx"/);
+  // This fixture is the pre-migration contract. chat.browser.mjs exercises the production build.
+  const indexHtml = await readFile(path.join(webRoot, 'tests/fixtures/customer-shell.html'), 'utf8');
+  const adminEntry = await readFile(path.join(webRoot, 'admin.html'), 'utf8');
+  assert.match(adminEntry, /src="\.?\/react\/admin\.jsx"/);
+  const adminHtml = await readFile(path.join(webRoot, 'tests/fixtures/admin-shell.html'), 'utf8');
   const samples = [
     "Where's my order?",
     'Cancel my latest order',
@@ -688,4 +710,13 @@ test('pages include exact sample questions, local assets and accessible live reg
   for (const html of [indexHtml, adminHtml]) {
     assert.equal(/https?:\/\//.test(html), false, 'pages must use local assets only');
   }
+});
+
+test('order and ticket times match the current locale while malformed and missing dates stay safe', () => {
+  const expected = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  for (const value of ['2027-01-01T01:00:00Z', '2027-07-01T22:00:00Z']) {
+    assert.equal(formatDateTime(value), expected.format(new Date(value)));
+  }
+  assert.equal(formatDateTime(null), 'Unknown time');
+  assert.equal(formatDateTime('invalid'), 'invalid');
 });

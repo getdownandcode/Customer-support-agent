@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>QuickBite Admin</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="site-header__inner">
+        <div class="brand">
+          <span class="brand__mark" aria-hidden="true">QB</span>
+          <div>
+            <p class="brand__name">QuickBite</p>
+            <p class="brand__scope">Admin review</p>
+          </div>
+        </div>
+        <nav class="site-nav" aria-label="Primary">
+          <span id="demo-chip" class="demo-chip" hidden>Local demo</span>
+          <span id="account-name" class="account-name" hidden></span>
+          <a class="nav-link" href="index.html">Support chat</a>
+          <a id="sign-in-link" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
+          <button id="sign-out-button" class="button button--quiet button--compact" type="button" hidden>Sign out</button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="admin-workspace">
+      <div class="admin-header">
+        <div class="workspace-header">
+          <h1>Support admin</h1>
+          <p class="lead">
+            Review pending refunds and work the human support inbox: claim handoffs, read the
+            original conversation, reply, add private notes and resolve or reopen tickets.
+          </p>
+        </div>
+        <button id="refresh-lists" class="button button--quiet" type="button" disabled>Refresh lists</button>
+      </div>
+
+      <section id="auth-panel" class="auth-panel" aria-live="polite" hidden>
+        <p id="auth-panel-title" class="auth-panel__title"></p>
+        <p id="auth-panel-message" class="auth-panel__message"></p>
+        <div class="auth-panel__actions">
+          <a id="auth-panel-signin" class="button button--primary button--compact" href="/auth/login" hidden>Sign in</a>
+          <a id="auth-panel-home" class="button button--quiet button--compact" href="index.html" hidden>Back to support chat</a>
+          <button id="auth-panel-retry" class="button button--quiet button--compact" type="button" hidden>Try again</button>
+        </div>
+      </section>
+      <div id="auth-error" class="feedback feedback--error" role="alert" hidden></div>
+
+      <div id="admin-feedback" class="feedback feedback--success" role="status" aria-live="polite" hidden></div>
+      <div id="admin-error" class="feedback feedback--error" role="alert" hidden></div>
+
+      <div id="admin-grid" class="admin-grid" hidden>
+        <section class="admin-column" aria-labelledby="refunds-title">
+          <div class="admin-column__header">
+            <h2 id="refunds-title">Pending refunds</h2>
+            <p class="admin-column__subtitle">Above Rs 300 or awaiting review</p>
+          </div>
+          <p id="refunds-status" class="status-line" role="status" aria-live="polite"></p>
+          <div id="refunds-error" class="feedback feedback--error" role="alert" hidden>
+            <p id="refunds-error-message"></p>
+            <button id="refunds-retry" class="button button--quiet" type="button">Try again</button>
+          </div>
+          <div id="refunds-list" class="admin-list" aria-busy="true"></div>
+        </section>
+
+        <section class="admin-column" aria-labelledby="tickets-title">
+          <div class="admin-column__header">
+            <h2 id="tickets-title">Support inbox</h2>
+            <p class="admin-column__subtitle">Claim, reply and resolve human handoffs</p>
+          </div>
+          <div class="request-filters" aria-label="Ticket inbox filters">
+            <label for="ticket-filter-status">Status
+              <select id="ticket-filter-status" disabled>
+                <option value="open">Open</option>
+                <option value="closed">Resolved</option>
+                <option value="all">All statuses</option>
+              </select>
+            </label>
+            <label for="ticket-filter-assignment">Assignment
+              <select id="ticket-filter-assignment" disabled>
+                <option value="all">All tickets</option>
+                <option value="unassigned">Unassigned</option>
+                <option value="mine">Assigned to me</option>
+              </select>
+            </label>
+          </div>
+          <p id="tickets-status" class="status-line" role="status" aria-live="polite"></p>
+          <div id="tickets-error" class="feedback feedback--error" role="alert" hidden>
+            <p id="tickets-error-message"></p>
+            <button id="tickets-retry" class="button button--quiet" type="button">Try again</button>
+          </div>
+          <div id="tickets-list" class="admin-list" aria-busy="true"></div>
+          <button id="tickets-more" class="button button--quiet" type="button" hidden>Load more tickets</button>
+        </section>
+      </div>
+      <section id="ticket-detail" class="ticket-detail" aria-label="Ticket detail" hidden></section>
+    </main>
+
+    <footer class="site-footer">
+      <p id="site-footer-text">QuickBite admin review.</p>
+    </footer>
+
+    <script type="module" src="admin.js"></script>
+  </body>
+</html>

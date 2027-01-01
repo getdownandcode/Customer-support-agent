@@ -21,11 +21,12 @@ from app.agent.loop import run_agent
 from app.agent.prompt import SYSTEM_PROMPT
 from app.agent.tools import TOOL_SCHEMAS
 from app.config import get_settings
-from app.models import Customer, Message, Order, Ticket
+from app.models import Customer, Message, Order, Refund, RequestEvent, Ticket, TicketMessage
 from app.rag import search as rag_search
 from app.schemas import ChatResponse, Result, Source
 from app.services import orders as orders_service
 from app.services import refunds as refunds_service
+from app.services import requests as requests_service
 from app.services import tickets as tickets_service
 
 
@@ -230,6 +231,8 @@ def test_tool_schemas_generated_from_pydantic_exclude_forbidden_fields():
         "search_docs",
         "list_orders",
         "get_order",
+        "list_requests",
+        "get_request",
         "cancel_order",
         "request_refund",
         "create_ticket",
@@ -350,7 +353,7 @@ def test_openai_client_sends_request_and_never_exposes_key():
     body = json.loads(req.content)
     assert body["model"] == "test-model"
     assert body["tool_choice"] == "auto"
-    assert len(body["tools"]) == 6
+    assert body["tools"] == TOOL_SCHEMAS
 
 
 def test_openai_client_retries_bounded_and_redacts_secret():
@@ -580,6 +583,73 @@ def test_sources_come_from_search_docs_and_ignore_invented_llm_metadata(
     assert messages[1].meta_json["pending_action"] is None
     assert messages[1].meta_json["actions"] == []
     assert len(messages[1].meta_json["sources"]) == 2
+
+
+def test_agent_reads_existing_refund_and_public_ticket_replies_without_mutating(session):
+    ticket = tickets_service.create_ticket(1, "Check delivery", session=session)
+    refund = refunds_service.request_refund(1, 1004, "cold", session=session)
+    other = tickets_service.create_ticket(2, "Other customer's issue", session=session)
+    session.scalar(
+        select(RequestEvent).where(RequestEvent.ticket_id == ticket.id)
+    ).private_note = "PRIVATE EVENT"
+    for index in range(4):
+        session.add(
+            TicketMessage(
+                ticket_id=ticket.id,
+                author_type="staff",
+                visibility="public",
+                body=f"Update {index}",
+            )
+        )
+    session.add(
+        TicketMessage(
+            ticket_id=ticket.id,
+            author_type="staff",
+            visibility="private",
+            body="PRIVATE STAFF NOTE",
+        )
+    )
+    session.flush()
+
+    def lookup(name, **arguments):
+        llm = FakeLLM([_assistant(None, _tool_call(name, arguments)), _assistant("Test reply")])
+        result = run_agent(
+            1, "status-demo", "Check my existing requests.", session=session, llm=llm
+        )
+        assert result.actions == [] and result.sources == []
+        assert (
+            _conversation_messages(session, 1, "status-demo")[-1].meta_json["pending_action"]
+            is None
+        )
+        return _last_tool_payload(llm)
+
+    def record_counts():
+        return tuple(
+            session.scalar(select(func.count()).select_from(m))
+            for m in (Refund, Ticket, RequestEvent, TicketMessage)
+        )
+
+    before = record_counts()
+    page = lookup("list_requests", limit=1)["data"]
+    more = lookup("list_requests", limit=1, cursor=page["next_cursor"])["data"]
+    assert {(r["kind"], r["id"]) for r in page["items"] + more["items"]} == {
+        ("ticket", ticket.id),
+        ("refund", refund.data["refund_id"]),
+    }
+    assert not more["next_cursor"]
+    assert lookup("list_requests", kind="ticket", filter_status="closed")["data"]["items"] == []
+    detail = lookup("get_request", kind="refund", request_id=refund.data["refund_id"])["data"]
+    assert (detail["status"], detail["amount"], detail["order_id"]) == ("approved", 50, 1004)
+    detail = lookup("get_request", kind="ticket", request_id=ticket.id)["data"]
+    assert [r["body"] for r in detail["replies"]] == ["Update 1", "Update 2", "Update 3"]
+    assert detail["earlier_replies_omitted"] == 1 and detail["earlier_events_omitted"] == 0
+    assert "PRIVATE" not in json.dumps(detail) and "private_note" not in detail
+    denied = lookup("get_request", kind="ticket", request_id=other.id)
+    assert denied == lookup("get_request", kind="ticket", request_id=2_147_483_647)
+    assert denied["data"] == {"error": "request_not_found"}
+    assert lookup("list_requests", customer_id=2)["data"]["error"] == "invalid_arguments"
+    assert lookup("list_requests", cursor="invalid!")["data"]["error"] == "invalid_cursor"
+    assert before == record_counts()
 
 
 # --- Server-generated confirmation, lifecycle, reload, replay ---
@@ -1002,6 +1072,44 @@ def test_batched_six_calls_exhausts_budget_creates_one_ticket_and_stops(
     assert response.actions[0].tool == "create_ticket"
     assert response.actions[0].result.ok is True
     assert response.actions[0].result.data["reason"] == "tool_budget_exhausted"
+
+
+@pytest.mark.parametrize("scenario", ["valid_pages", "unowned_request", "invalid_arguments"])
+def test_request_lookup_exhaustion_never_creates_a_ticket(session, scenario):
+    other = tickets_service.create_ticket(2, "Not public to customer one", session=session)
+    if scenario == "valid_pages":
+        for _ in range(6):
+            tickets_service.create_ticket(1, "Demo ticket", session=session)
+        cursor, calls = None, []
+        while True:
+            args = {"limit": 1, **({"cursor": cursor} if cursor else {})}
+            calls.append(_tool_call("list_requests", args))
+            cursor = requests_service.list_requests(
+                1, limit=1, cursor=cursor, session=session
+            ).next_cursor
+            if cursor is None:
+                break
+    else:
+        args = (
+            {"kind": "ticket", "request_id": other.id}
+            if scenario == "unowned_request"
+            else {"customer_id": 2}
+        )
+        calls = [_tool_call("get_request", args) for _ in range(6)]
+    assert len(calls) == 6
+    before = session.scalar(select(func.count(Ticket.id)))
+    llm = FakeLLM([_assistant(None, call) for call in calls])
+    answer = run_agent(
+        1, "read-only-budget", "Check my existing requests.", session=session, llm=llm
+    )
+    assert not answer.actions and not answer.sources
+    assert "No refund or ticket was created or changed" in answer.reply
+    assert "Not public to customer one" not in str(llm.calls)
+    assert session.scalar(select(func.count(Ticket.id))) == before
+    assert (
+        _conversation_messages(session, 1, "read-only-budget")[-1].meta_json["pending_action"]
+        is None
+    )
 
 
 def test_invalid_calls_and_split_batches_count_toward_budget(monkeypatch, session: Session):

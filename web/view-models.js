@@ -32,15 +32,15 @@ export function formatRs(amount) {
   return `Rs ${amount}`;
 }
 
+// Reuse the locale formatter across order, request and reply timestamps on this page.
+let localDateTime;
 export function formatDateTime(value) {
   if (typeof value !== 'string' || !value) return 'Unknown time';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   try {
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    }).format(date);
+    localDateTime ??= new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    return localDateTime.format(date);
   } catch {
     return value;
   }

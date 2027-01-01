@@ -259,7 +259,7 @@ def test_failed_commit_cannot_return_success(client, engine):
         ("/index.html", "QuickBite", "no-cache"),
         ("/admin", "QuickBite", "no-store"),
         ("/admin.html", "QuickBite", "no-store"),
-        ("/app.js", "loadHistory", "no-cache"),
+        ("/app.js", "import", "no-cache"),
         ("/styles.css", ":root", "no-cache"),
     ],
 )

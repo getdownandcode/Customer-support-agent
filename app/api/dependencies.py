@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -79,3 +79,10 @@ def require_staff(auth: Annotated[AuthContext, Depends(current_auth)]) -> AuthCo
 AuthDep = Annotated[AuthContext, Depends(current_auth)]
 CustomerDep = Annotated[int, Depends(current_customer_id)]
 StaffDep = Annotated[AuthContext, Depends(require_staff)]
+
+
+def require_tracking_session(request: Request, response: Response, auth: AuthDep) -> None:
+    # Bind reads to the session bootstrapped by this tab, including after cookie changes elsewhere.
+    if not verify_csrf_token(auth, request.headers.get("x-csrf-token")):
+        raise HTTPException(401, "Session changed. Refresh your session.", headers=NO_STORE_HEADERS)
+    response.headers.update(NO_STORE_HEADERS)

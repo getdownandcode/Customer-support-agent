@@ -14,5 +14,6 @@ htmlcov/
 evals/results*.json
 evals/results*.jsonl
 
-# Test-only browser dependencies
+# Frontend build dependencies and generated assets
 web/node_modules/
+web/dist/

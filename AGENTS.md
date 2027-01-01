@@ -6,10 +6,10 @@ docs/PRD.md, docs/ARCHITECTURE.md, docs/TASKS.md
 For future features, also read docs/backlog/README.md and the selected ticket.
 
 ## Stack
-Python 3.12, FastAPI, SQLAlchemy 2, Postgres with pgvector, hosted embedding APIs, plain HTML/CSS/JS, pytest, Docker Compose.
+Python 3.12, FastAPI, SQLAlchemy 2, Postgres with pgvector, hosted embedding APIs, React (JavaScript) + Vite, pytest, Docker Compose.
 
 ## Hardware constraint (user update)
-- Target an 8 GB Mac running T3 Code alongside the project.
+- Target an 8 GB Mac; use cloud workers for large test or review jobs.
 - All chat and embedding models run through hosted APIs. No local model downloads,
   sentence-transformers, PyTorch, Ollama or model-serving containers.
 - Keep app and database containers small; do not change system or Docker VM memory settings.

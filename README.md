@@ -2,14 +2,14 @@
 
 A customer-support demo for a fictional food delivery app. Ask policy questions
 with sources, check orders, cancel a placed order, request a refund, or raise a human
-support ticket. The admin page reviews pending refunds. Chat survives a page reload.
+support ticket. The staff inbox reviews pending refunds and handles support tickets. Chat, requests and
+notifications survive reloads; customers can also ask for their existing request status.
 
 The app uses hosted chat and embedding APIs. It runs no local models and is sized
-for an 8 GB Mac sharing memory with T3 Code.
+for an 8 GB Mac. The React JavaScript frontend is built with Vite and served by FastAPI.
 
-Validated: **370 PostgreSQL tests**, **362 SQLite tests** (eight PostgreSQL-only
-skips), and **49 web tests**. The last recorded live eval passed **50/50 cases**
-with zero unauthorized actions; it was not rerun for the Vercel setup change.
+Historical Phase 2 live eval: **50/50 cases**, zero unauthorized actions. See the latest
+PR checks for the current test suite; historical results are not a claim about live model quality.
 See [measured results](docs/PHASE2_RESULTS.md) for scope and limitations.
 
 ## Start
@@ -56,6 +56,9 @@ seed or index data.
 
 ## Try it
 
+For an isolated presentation, see [the showcase guide](docs/DEMO.md). Hosted sample
+data is optional and explicitly loaded into an eligible empty customer account.
+
 - “Where's my order?” asks which active order you mean.
 - “Cancel my latest order” proposes cancelling order 1003. Reply “Yes” in a later
   turn to execute it, or “No” to keep the order.
@@ -80,7 +83,7 @@ commits. It streams progress, not unverified model tokens or simulated typing.
 
 ```mermaid
 flowchart LR
-    UI[Chat and admin pages] --> API[FastAPI]
+    UI[React customer and staff pages] --> API[FastAPI]
     API --> Agent[Manual tool loop]
     Agent <--> LLM[Hosted chat API]
     Agent --> Services[Business services]
@@ -131,13 +134,17 @@ docker compose down
 
 ## Tests and live evals
 
-For local checks, install Python 3.12, uv and Node 18+ (CI uses Node 24):
+For local checks, install Python 3.12, uv and Node 24:
 
 ```sh
 uv sync --locked --group dev
+npm ci --prefix web
+npm --prefix web run build
 uv run pytest -q
 QUICKBITE_TEST_DATABASE_URL=postgresql+psycopg://quickbite:quickbite@localhost:55432/quickbite uv run pytest -q
-node --test web/tests/*.test.mjs
+npm --prefix web test
+npx --prefix web playwright install chromium
+npm --prefix web run test:layout
 uv run ruff check .
 uv run ruff format --check .
 ```
@@ -164,7 +171,7 @@ phrase assertions are deterministic checks, not a semantic judge. See
 [eval details](evals/README.md) and [Phase 2 results](docs/PHASE2_RESULTS.md) for measured
 results and their limits.
 
-Customer accounts, real payments, maps and voice are outside this demo.
+Real payments, maps and voice are outside this demo.
 The [PRD](docs/PRD.md) is the product scope; earlier
 [Phase 0](docs/PHASE0_RESULTS.md) and [Phase 1](docs/PHASE1_RESULTS.md) reports preserve
 checkpoint results. The [work plan](docs/WORK_PLAN.md) records worker and review discipline.

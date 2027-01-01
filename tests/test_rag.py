@@ -6,10 +6,12 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from sqlalchemy import event, func, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -22,7 +24,7 @@ from app.rag.ingest import (
     ingest_policies,
     normalize_embeddings,
 )
-from app.rag.search import search_docs
+from app.rag.search import _search_postgres, search_docs
 
 POLICIES_DIR = Path(__file__).resolve().parent.parent / "docs" / "policies"
 DIMENSIONS = 384
@@ -578,6 +580,15 @@ def test_search_rejects_invalid_query_vector(session: Session):
             search_docs("cold food", session=session, embedder=embedder)
 
 
+def test_postgres_ranks_vectors_without_returning_them():
+    db = Mock(spec=Session)
+    db.execute.return_value.all.return_value = []
+    assert _search_postgres(db, _vector(d0=1.0), 4, "fixture-model") == []
+    query = db.execute.call_args.args[0]
+    assert list(query.selected_columns.keys()) == ["source", "section", "content", "distance"]
+    assert "<=>" in str(query.compile(dialect=postgresql.dialect()))
+
+
 def test_postgres_search_uses_pgvector_operator(session: Session, engine):
     if engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL-only pgvector search check")
@@ -585,20 +596,21 @@ def test_postgres_search_uses_pgvector_operator(session: Session, engine):
     ingest_policies(POLICIES_DIR, session=session, embedder=embedder)
     session.commit()
 
-    statements: list[str] = []
+    projections = []
 
-    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
-        statements.append(statement)
+    def capture(_conn, cursor, statement, _parameters, _context, _executemany):
+        if "<=>" in statement:
+            projections.append(tuple(column.name for column in cursor.description))
 
-    event.listen(engine, "before_cursor_execute", capture)
+    event.listen(engine, "after_cursor_execute", capture)
     try:
         results = search_docs("My food arrived cold", k=2, session=session, embedder=embedder)
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        event.remove(engine, "after_cursor_execute", capture)
 
     assert results[0].source == "refunds.md"
     assert results[0].section == "Cold food"
-    assert any("<=>" in statement for statement in statements)
+    assert projections == [("source", "section", "content", "distance")]
 
 
 def test_gemini_embedder_sends_batch_request_with_dimensions_and_headers():

@@ -23,7 +23,7 @@ def _clamp_score(score: float) -> float:
 def _search_postgres(db: Session, query_vector: list[float], k: int, model: str) -> list[Source]:
     distance = DocChunk.embedding.cosine_distance(query_vector)
     rows = db.execute(
-        select(DocChunk, distance.label("distance"))
+        select(DocChunk.source, DocChunk.section, DocChunk.content, distance.label("distance"))
         .where(DocChunk.embedding_model == model)
         .order_by(distance, DocChunk.source, DocChunk.section)
         .limit(k)
@@ -33,9 +33,9 @@ def _search_postgres(db: Session, query_vector: list[float], k: int, model: str)
             source=row.source,
             section=row.section,
             content=row.content,
-            score=_clamp_score(1.0 - float(distance_value)),
+            score=_clamp_score(1.0 - float(row.distance)),
         )
-        for row, distance_value in rows
+        for row in rows
     ]
 
 

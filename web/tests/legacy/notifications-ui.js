@@ -1,7 +1,7 @@
-import { ApiError } from './api.js';
-import { createEl, replaceChildren } from './dom.js';
+import { ApiError } from '../../api.js';
+import { createEl, replaceChildren } from '../../dom.js';
 import { requestHref } from './requests-ui.js';
-import { formatDateTime } from './view-models.js';
+import { formatDateTime } from '../../view-models.js';
 
 // Notification refreshes never rerender the chat, request detail, or reply composer.
 export function createNotificationsUi(doc, { api, onSessionExpired, clock = doc.defaultView,

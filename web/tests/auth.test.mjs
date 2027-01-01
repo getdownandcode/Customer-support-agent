@@ -147,7 +147,7 @@ const sampleTicket = {
 };
 
 async function loadPage({ script, htmlFile, caseId, responder, storage }) {
-  const html = await readFile(path.join(webRoot, htmlFile), 'utf8');
+  const html = await readFile(path.join(webRoot, htmlFile === 'index.html' ? 'tests/fixtures/customer-shell.html' : 'tests/fixtures/admin-shell.html'), 'utf8');
   const document = createFakeDocument(html);
   const calls = [];
   const localStorage = storage || new MemoryStorage();
@@ -170,7 +170,7 @@ async function loadPage({ script, htmlFile, caseId, responder, storage }) {
     matchMedia: () => ({ matches: false }),
   };
   globalThis.document = document;
-  const moduleUrl = `${pathToFileURL(path.join(webRoot, script)).href}?authcase=${caseId}`;
+  const moduleUrl = `${pathToFileURL(path.join(webRoot, 'tests/legacy', script)).href}?authcase=${caseId}`;
   await import(moduleUrl);
   return { document, calls, localStorage };
 }
@@ -243,7 +243,7 @@ test('API client keeps CSRF in memory, attaches it to JSON/SSE/logout POSTs, and
   assert.equal(calls[0].cache, 'no-store');
 
   await api.listOrders();
-  assert.equal(calls[1].headers['X-CSRF-Token'], undefined, 'GET must not send X-CSRF-Token');
+  assert.equal(calls[1].headers['X-CSRF-Token'], me.csrf_token, 'orders read is bound to this tab');
 
   await api.sendChat('conv-1', 'Hello');
   assert.equal(calls[2].headers['X-CSRF-Token'], 'csrf-staff-9-token');

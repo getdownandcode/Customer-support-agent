@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.db import MIGRATIONS_DIR, get_engine, init_db
-from app.models import Customer, DocChunk, Order
+from app.models import Base, Customer, DocChunk, Order
 from app.rag.ingest import (
     Embedder,
     EmbeddingValidationError,
@@ -74,15 +74,13 @@ def check_schema(session: Session) -> None:
             opts={"version_table_schema": schema},
         ).get_current_heads()
     )
-    required = {
-        "identities",
-        "auth_sessions",
-        "auth_login_states",
-        "refund_proposals",
-        "request_events",
-    }
-    if actual != expected or not required <= set(
-        inspect(connection).get_table_names(schema=schema)
+    # A stamped head does not prove the objects exist. Check mapped columns without
+    # loading customer rows; tolerate extra objects from an additive deployment.
+    tables = Base.metadata.tables
+    columns = inspect(connection).get_multi_columns(schema=schema, filter_names=list(tables))
+    if actual != expected or any(
+        not set(table.columns.keys()) <= {c["name"] for c in columns.get((schema, name), ())}
+        for name, table in tables.items()
     ):
         raise PreparationError("Database schema is missing or outdated; run preparation again.")
 
