@@ -34,7 +34,9 @@ Shift+Enter adds a line, and IME composition never submits. Reduced motion and
 keyboard focus are supported. Variable normal/italic Inter WOFF2 files are local,
 with the SIL OFL license in `fonts/OFL-Inter.txt`.
 
-Assistant replies use semantic paragraphs, lists, emphasis, headings and code.
+Assistant replies prioritize the direct answer using distinct, selectively bold key
+facts, readable body copy and a restrained, secondary author label. Use semantic
+paragraphs, lists, emphasis, headings and code.
 Policy sources start collapsed in a keyboard-accessible disclosure to keep the answer visible.
 Only HTTP/HTTPS Markdown links become links; HTML stays literal. User messages stay
 plain text. Recursive formatting is capped with literal fallback. This is a safe

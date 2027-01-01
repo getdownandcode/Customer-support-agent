@@ -4,7 +4,9 @@ import { formatDateTime, formatRs, refundReasonLabel, refundStatusLabel } from '
 
 export const requestHref = (kind, id) => `#requests/${kind}/${id}`;
 const statusLabel = (status) => status === 'closed' ? 'Resolved' :
-  status === 'open' ? 'Open' : refundStatusLabel(status);
+  status === 'open' ? 'Open' : status === 'pending' ? 'Pending review' : refundStatusLabel(status);
+const statusClass = (status) => ['pending', 'approved', 'rejected', 'open', 'closed'].includes(status)
+  ? `status-badge status-badge--${status}` : 'status-badge';
 const title = (request) => `${request.kind === 'refund' ? 'Refund' : 'Ticket'} #${request.id}`;
 
 export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () => {} }) {
@@ -66,7 +68,7 @@ export function createRequestsUi(doc, { api, onSessionExpired, onNavigate = () =
     const card = node('article', null, {}, 'request-card');
     const top = node('div', null, {}, 'request-card__top');
     top.appendChild(node('h3', title(request)));
-    top.appendChild(node('span', statusLabel(request.status), {}, 'status-badge'));
+    top.appendChild(node('span', statusLabel(request.status), {}, statusClass(request.status)));
     card.appendChild(top);
     card.appendChild(node('p', request.order_id ? `Order #${request.order_id}` : 'General support', {}, 'muted'));
     if (request.amount !== null) card.appendChild(node('p', formatRs(request.amount), {}, 'request-amount'));
